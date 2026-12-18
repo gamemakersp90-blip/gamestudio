@@ -140,3 +140,29 @@ function run(opts) {
 }
 
 module.exports = { run: run };
+
+// 직접 실행하면 타이틀 → 플레이 → 입력까지 한 번 돌려 본다: node test/render-smoke.js
+if (require.main === module) {
+  var h = run();
+  h.pump(60);                                   // 타이틀
+  var titleDrawn = h.calls.total;
+  var tap = function (type, x, y) {
+    h.fire(type, { clientX: x, clientY: y, pointerId: 1, cancelable: true, preventDefault: function () {} });
+  };
+  tap('pointerdown', 195, 500);                 // 타이틀 탭 → 시작
+  tap('pointerup', 195, 500);
+  h.pump(30);
+  for (var i = 0; i < 30; i++) {                // 한 손가락 제스처로 30수
+    var x = 50 + (i % 5) * 66;
+    tap('pointerdown', x, 700);
+    h.pump(1);
+    tap('pointerup', x, 700);
+    h.pump(2);
+  }
+  h.fire('keydown', { code: 'ArrowLeft', preventDefault: function () {} });
+  h.fire('keydown', { code: 'Space', preventDefault: function () {} });
+  h.pump(60);
+  if (h.calls.total <= titleDrawn) throw new Error('플레이 중에 그리기가 멈췄다');
+  if (!h.calls.texts.length) throw new Error('글자를 하나도 그리지 않았다');
+  console.log('render-smoke: 예외 없이 통과 (그리기 호출 ' + h.calls.total + '회)');
+}
