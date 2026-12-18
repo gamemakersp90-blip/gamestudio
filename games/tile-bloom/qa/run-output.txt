@@ -1,0 +1,97 @@
+=== tile-bloom QA (독립 측정) ===
+engine: games\tile-bloom\src\engine.js
+node v24.19.0
+
+--- 단위 검사 ---
+PASS  U-1  같은 시드는 같은 판 (D-4)
+PASS  U-2  꽉 찬 열에 떨어뜨리면 씨앗·수가 줄지 않는다
+PASS  U-3  MAX_STAGE를 넘지 않는다
+PASS  U-4  합성 후 >=3 덩어리가 남지 않는다 (무작위 격자 3000개)
+PASS  U-5  최악 격자(전부 같은 단계)에서도 resolve가 끝난다
+PASS  U-6  중력: 떠 있는 타일이 남지 않는다
+PASS  U-7  previewDrop이 실제 drop 결과와 일치한다 (격자·점수)
+PASS  U-8  previewDrop은 상태를 바꾸지 않는다 (난수·점수·격자)
+PASS  U-9  씨앗 예산 90을 초과해 둘 수 없다
+PASS  U-10  씨앗 분포가 설계 가중치 [34,26,22,18]을 따른다
+PASS  U-11  R-3: 합쳐진 타일은 방금 놓은 칸으로 모인다
+PASS  U-12  R-6: 점수 = 칸 수 x 3^단계
+PASS  U-13  D-2: 외부 CDN 참조 없음
+      씨앗 분포: 1:33.9% 2:26% 3:22% 4:18.1% (n=294903)
+
+--- SET_A (20시드: 1..20) ---
+bot            median   mean     min    max   stage(med/max) flower/N  drops(med/max) chainMax  bad  float  unres  acct  notOver  slowDrop
+random            1323   1223.3     54   2769           5/6      1/20         70.5/90         6    0      0      0     0        0    0.293ms
+stacker              0      6.3      0     36           1/3      0/20            7/11         2    0      0      0     0       20    0.041ms
+greedyQA          2232   2318.7    333   4341           5/6      9/20           88/90         5    0      0      0     0        0    0.075ms
+greedyPlain       2232   2318.7    333   4341           5/6      9/20           88/90         5    0      0      0     0        0    0.008ms
+greedyImpl        2232   2318.7    333   4341           5/6      9/20           88/90         5    0      0      0     0        0    0.122ms
+randomImpl        1323   1223.3     54   2769           5/6      1/20         70.5/90         6    0      0      0     0        0    0.143ms
+  skill ratio  greedyQA/random     = x1.687
+  skill ratio  greedyPlain/random  = x1.687
+  skill ratio  greedyQA/stacker    = xn/a
+  skill ratio  greedyImpl/randomImpl = x1.687  (구현 봇 교차 확인)
+
+--- SET_B (20시드: 7001..7020) ---
+bot            median   mean     min    max   stage(med/max) flower/N  drops(med/max) chainMax  bad  float  unres  acct  notOver  slowDrop
+random            1269   1430.3     81   3294           5/6      2/20           74/90         6    0      0      0     0        0    0.162ms
+stacker              0     13.5      0    243           1/5      0/20             7/9         1    0      0      0     0       20    0.002ms
+greedyQA          2475   2467.3    459   4422         5.5/6     10/20           90/90         5    0      0      0     0        0    0.086ms
+greedyPlain     2443.5   2424.6    459   4422           5/6      9/20           90/90         5    0      0      0     0        0    0.211ms
+greedyImpl        2475   2467.3    459   4422         5.5/6     10/20           90/90         5    0      0      0     0        0    0.007ms
+randomImpl        1269   1430.3     81   3294           5/6      2/20           74/90         6    0      0      0     0        0    0.112ms
+  skill ratio  greedyQA/random     = x1.95
+  skill ratio  greedyPlain/random  = x1.926
+  skill ratio  greedyQA/stacker    = xn/a
+  skill ratio  greedyImpl/randomImpl = x1.95  (구현 봇 교차 확인)
+
+--- SET_WIDE (60시드: 1..90020) ---
+bot            median   mean     min    max   stage(med/max) flower/N  drops(med/max) chainMax  bad  float  unres  acct  notOver  slowDrop
+random            1242   1276.9     54   3294           5/6      3/60           71/90         6    0      0      0     0        0      0.3ms
+stacker              0      8.3      0    243           1/5      0/60            7/11         2    0      0      0     0       60    0.111ms
+greedyQA        2302.5   2378.1     93   4644           5/6     28/60           90/90         6    0      0      0     0        0    0.128ms
+greedyPlain     2275.5   2363.8     93   4644           5/6     27/60           90/90         6    0      0      0     0        0    0.055ms
+greedyImpl      2302.5   2378.1     93   4644           5/6     28/60           90/90         6    0      0      0     0        0    0.055ms
+randomImpl        1242   1276.9     54   3294           5/6      3/60           71/90         6    0      0      0     0        0    0.108ms
+  skill ratio  greedyQA/random     = x1.854
+  skill ratio  greedyPlain/random  = x1.832
+  skill ratio  greedyQA/stacker    = xn/a
+  skill ratio  greedyImpl/randomImpl = x1.854  (구현 봇 교차 확인)
+
+--- SET_A 시드별 (greedyQA vs random) ---
+seed   greedy_score  greedy_stage  greedy_drops   random_score  random_stage
+   1           4341             6            90            243             4
+   2            696             5            56           1062             5
+   3           1872             5            83           1287             5
+   4           3519             6            90           1359             5
+   5           1323             5            72            462             5
+   6           3429             6            90            801             5
+   7           3114             6            90             54             3
+   8            333             4            57           2241             5
+   9           3279             6            86           1758             5
+  10           2226             5            90            423             4
+  11           1458             5            80           1665             5
+  12           1395             5            80           1779             5
+  13           2238             5            90           2769             6
+  14           3294             6            90            939             5
+  15           1278             5            73           2205             5
+  16            873             5            61           1371             5
+  17           3303             6            90           1536             5
+  18           2316             5            90           1557             5
+  19           4029             6            90            369             5
+  20           2058             6            75            585             5
+
+--- DoD 판정 (엔진 측정 가능 항목) ---
+DoD-2  greedy/random 중앙값 >= 1.5 : SET_A x1.687 / SET_B x1.95 / 60시드 x1.854  -> PASS
+DoD-4  모든 판이 90수 안에 종료      : 최대 drops=90, 미종료=0/180 (합법수 봇 180판)  | stacker(꽉 찬 열 반복) 미종료=60/60  -> PASS
+DoD-5  격자 무결성 / 무한 루프       : bad=0, floating=0, unresolved=0, acct=0, 최장 1수=0.3ms  -> PASS
+DoD-6  greedy 20판 중 >=6판 꽃(6+)   : SET_A 9/20, SET_B 10/20, 60시드 28/60  -> PASS
+단위 검사 실패 수: 0/13
+C-2 보조  SET_A  greedy 승/패/무 = 13/7/0  평균비 x1.895  꽃+ 9 vs 1 / 20
+C-2 보조  SET_B  greedy 승/패/무 = 16/4/0  평균비 x1.725  꽃+ 10 vs 2 / 20
+C-2 보조  60시드 greedy 승/패/무 = 46/14/0  평균비 x1.862  꽃+ 28 vs 3 / 60
+종료 사유  random      {"full":46,"budget":14}  (60판)
+종료 사유  greedyQA    {"budget":34,"full":26}  (60판)
+종료 사유  greedyPlain {"budget":33,"full":27}  (60판)
+C-1 보조  첫 합성까지 수 (60시드): greedy 중앙값 9 (최대 24), random 중앙값 9.5 (최대 30)
+          greedy 10수 이내 첫 합성: 38/60, random: 35/60
+최고 도달 단계: greedyQA 6(꽃), random 6(꽃)
