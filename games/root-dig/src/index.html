@@ -1,0 +1,749 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<title>뿌리 내리기 (root-dig)</title>
+<style>
+  html, body { margin: 0; padding: 0; background: #0b0a0e; height: 100%; overflow: hidden; }
+  body { display: flex; align-items: center; justify-content: center; touch-action: none; }
+  canvas { display: block; touch-action: none; background: #0b0a0e; }
+</style>
+</head>
+<body>
+<canvas id="c" width="390" height="844"></canvas>
+<script src="engine.js"></script>
+<script>
+(function () {
+  'use strict';
+  var E = (typeof RootDig !== 'undefined') ? RootDig : window.RootDig;
+  var canvas = document.getElementById('c');
+  var ctx = canvas.getContext('2d');
+  var W = 390, H = 844;
+  var T = E.TUNING;
+  var LY = T.LAYOUT;
+
+  // --- 좌표 ------------------------------------------------------------
+  var CELL = T.CELL;                       // 40
+  var GX = LY.GRID_X;                      // 15
+  var GY = LY.GRID_Y;                      // 272
+  var GRID_H = T.VIEW_ROWS * CELL;         // 560
+  var TAP = 56;                            // 탭 판정 영역 (칸보다 크게, D-1)
+
+  function cellCX(c) { return GX + (c + 0.5) * CELL; }
+  /** 깊이 d의 화면 y (칸 위쪽). scroll은 렌더 전용 보정값. */
+  function rowTop(d) { return GY + (d - E.topDepth(st)) * CELL + scrollPx; }
+  function cellCY(d) { return rowTop(d) + CELL / 2; }
+
+  // --- 색 (D-009: 전부 코드로 그린다. 아트 고도화 시 이 블록을 교체한다) --
+  var LAYER_BG = [
+    { top: '#7a5433', bot: '#6a4629', line: 'rgba(0,0,0,0.22)' },  // 표토
+    { top: '#6b3c26', bot: '#5a3222', line: 'rgba(0,0,0,0.24)' },  // 심토
+    { top: '#3f4e5c', bot: '#35424e', line: 'rgba(0,0,0,0.26)' },  // 암반
+    { top: '#2d2740', bot: '#241f35', line: 'rgba(0,0,0,0.3)' }    // 심층
+  ];
+
+  var CC = {
+    SOIL:     { fill: null,      ink: 'rgba(255,230,200,0.32)' },
+    CLAY:     { fill: '#4a2c1c', ink: 'rgba(255,220,190,0.38)' },
+    ROCK:     { fill: '#6d737c', ink: '#9aa2ac' },
+    WATER:    { fill: '#1d4e7a', ink: '#6fd0ff' },
+    NUTRIENT: { fill: '#2f5a24', ink: '#b6f06a' },
+    MINERAL:  { fill: '#5a4a16', ink: '#ffd84a' }
+  };
+
+  // --- 상태 ------------------------------------------------------------
+  var MODE_TITLE = 0, MODE_PLAY = 1, MODE_OVER = 2;
+  var mode = MODE_TITLE;
+  var st = E.createGame({ seed: T.SEED_DEFAULT });
+  var scrollPx = 0;            // 렌더 전용 스크롤 보정 (120ms) — 로직은 이미 내려가 있다
+  var parts = [];              // 입자 (Math.random 허용 영역, D-004)
+  var banner = null;           // 단계 상승 알림
+  var overflowMsg = 0;         // E-4 "넘침 +0"
+  var flashBest = 0;           // 최고 기록선 돌파 번쩍임
+  var overAt = 0;
+  var lastInputAt = 0, lastApplyAt = 0;
+
+  var best = { depth: 0, score: 0 };
+  try {
+    var raw = localStorage.getItem('root-dig.best');
+    if (raw) { var o = JSON.parse(raw); best.depth = o.depth | 0; best.score = o.score | 0; }
+  } catch (e) { best = { depth: 0, score: 0 }; }   // E-8: 예외를 삼키고 그대로 논다
+  var storageOk = true;
+  function saveBest() {
+    var changed = false;
+    if (st.depth > best.depth) { best.depth = st.depth; changed = true; }
+    if (st.score > best.score) { best.score = st.score; changed = true; }
+    if (!changed) return;
+    try { localStorage.setItem('root-dig.best', JSON.stringify(best)); }
+    catch (e) { storageOk = false; }
+  }
+
+  function startGame() {
+    // 시드는 판마다 다르다. 로직은 시드만 받으면 완전히 재현된다 (D-4).
+    st = E.createGame({ seed: ((Date.now() ^ (parts.length * 2654435761)) & 0x7fffffff) >>> 0 });
+    scrollPx = 0;
+    parts.length = 0;
+    banner = null;
+    overflowMsg = 0;
+    flashBest = 0;
+    mode = MODE_PLAY;
+  }
+
+  // --- 입력 -------------------------------------------------------------
+  /** 탭 좌표에서 후보를 고른다. 56x56 판정 영역이 겹치면 중심이 가까운 쪽. */
+  function pickAt(x, y) {
+    var cs = E.candidates(st), best = null, bd = Infinity;
+    for (var i = 0; i < cs.length; i++) {
+      var cx = cellCX(cs[i].col), cy = cellCY(cs[i].depth);
+      if (Math.abs(x - cx) > TAP / 2 || Math.abs(y - cy) > TAP / 2) continue;
+      var d = Math.abs(x - cx) + Math.abs(y - cy);
+      if (d < bd) { bd = d; best = cs[i]; }
+    }
+    return best;
+  }
+
+  function doDig(col) {
+    var depthBefore = st.depth;
+    var ok = E.dig(st, col);          // 같은 프레임에 로직이 바뀐다 (DoD-5)
+    lastApplyAt = now();
+    consumeEvents();
+    if (ok) {
+      scrollPx = CELL;                // 애니메이션은 뒤따라올 뿐, 입력을 막지 않는다
+      if (best.depth > 0 && depthBefore <= best.depth && st.depth > best.depth) flashBest = 0.5;
+    }
+    if (st.over) { mode = MODE_OVER; overAt = now(); saveBest(); }
+    return ok;
+  }
+
+  function onDown(ev) {
+    if (ev && ev.cancelable && ev.preventDefault) ev.preventDefault();
+    lastInputAt = now();
+    if (mode === MODE_TITLE) { startGame(); lastApplyAt = now(); return; }
+    if (mode === MODE_OVER) {
+      if (now() - overAt > T.RESTART_GUARD_MS) { startGame(); lastApplyAt = now(); }  // E-9
+      return;
+    }
+    var p = local(ev);
+    var hit = pickAt(p.x, p.y);
+    if (!hit) return;                 // E-5: 비후보 탭은 아무 일도 없다
+    doDig(hit.col);                   // 암반/잠긴 칸이면 engine이 거절한다
+  }
+
+  function local(ev) {
+    var rect = canvas.getBoundingClientRect();
+    var sx = rect.width ? (W / rect.width) : 1;
+    var sy = rect.height ? (H / rect.height) : 1;
+    return { x: ((ev.clientX || 0) - rect.left) * sx, y: ((ev.clientY || 0) - rect.top) * sy };
+  }
+
+  function digDir(dir) {
+    var cs = E.candidates(st);
+    for (var i = 0; i < cs.length; i++) if (cs[i].dir === dir) return doDig(cs[i].col);
+    return false;
+  }
+
+  canvas.addEventListener('pointerdown', onDown);
+  window.addEventListener('keydown', function (ev) {
+    var k = ev.code || '';
+    lastInputAt = now();
+    if (mode !== MODE_PLAY) {
+      if (k === 'Space' || k === 'Enter' || k === 'KeyX') { ev.preventDefault(); onDown(null); }
+      return;
+    }
+    if (k === 'ArrowLeft' || k === 'KeyZ') { ev.preventDefault(); digDir(-1); }
+    else if (k === 'ArrowDown' || k === 'KeyX' || k === 'Space') { ev.preventDefault(); digDir(0); }
+    else if (k === 'ArrowRight' || k === 'KeyC') { ev.preventDefault(); digDir(1); }
+  });
+
+  function now() {
+    return (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
+  }
+  function rnd(a, b) { return a + Math.random() * (b - a); }   // 입자 전용 (D-004)
+
+  // --- 이벤트 → 연출 ----------------------------------------------------
+  function consumeEvents() {
+    for (var i = 0; i < st.events.length; i++) {
+      var ev = st.events[i];
+      if (ev.type === 'water') {
+        for (var a = 0; a < 10; a++) {
+          parts.push({ kind: 'w', x: cellCX(st.col) + rnd(-10, 10), y: cellCY(st.depth) + rnd(-10, 10),
+                       vx: rnd(-26, 26), vy: rnd(-70, -14), age: 0, life: 0.55 });
+        }
+        if (ev.waste > 0) overflowMsg = 0.3;                     // E-4
+      } else if (ev.type === 'nutrient') {
+        for (var b = 0; b < 8; b++) {
+          // 지상부로 올라간다 — 획득이 나무로 간다는 인과를 보여 준다
+          parts.push({ kind: 'n', x: cellCX(st.col) + rnd(-8, 8), y: cellCY(st.depth),
+                       vx: rnd(-10, 10), vy: rnd(-330, -210), age: 0, life: 1.1 });
+        }
+      } else if (ev.type === 'mineral') {
+        for (var m = 0; m < 8; m++) {
+          parts.push({ kind: 'm', x: cellCX(st.col) + rnd(-10, 10), y: cellCY(st.depth) + rnd(-10, 10),
+                       vx: rnd(-40, 40), vy: rnd(-60, 10), age: 0, life: 0.6 });
+        }
+      } else if (ev.type === 'stage') {
+        banner = { text: ev.name, age: 0, life: 0.8 };
+      }
+    }
+    st.events.length = 0;
+  }
+
+  // --- 그리기: 지상 ------------------------------------------------------
+  function drawSky() {
+    var lift = Math.min(1, (st.stage - 1) / 8);
+    var g = ctx.createLinearGradient(0, 0, 0, LY.GROUND_Y);
+    g.addColorStop(0, lift > 0.5 ? '#2b5f8c' : '#1d3f63');
+    g.addColorStop(1, lift > 0.5 ? '#8fc0cf' : '#5d86a0');
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, W, LY.GROUND_Y);
+    // 해
+    ctx.save();
+    ctx.globalAlpha = 0.35 + 0.3 * lift;
+    ctx.fillStyle = '#ffeab0';
+    ctx.beginPath(); ctx.arc(322, 96, 22 + 6 * lift, 0, 6.2832); ctx.fill();
+    ctx.restore();
+  }
+
+  /** 나무 9단계. 단계마다 실루엣이 다르게 보이도록 구성요소를 늘린다.
+   *  (아트 교체 지점: artist가 이 함수를 통째로 교체한다) */
+  function drawTree(stage, cx, baseY) {
+    var s = stage;
+    ctx.save();
+    ctx.translate(cx, baseY);
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+
+    if (s === 1) {                                  // 씨앗
+      ctx.fillStyle = '#7a5a2e';
+      ctx.beginPath(); ctx.ellipse(0, -8, 9, 12, 0, 0, 6.2832); ctx.fill();
+      ctx.fillStyle = '#a8803f';
+      ctx.beginPath(); ctx.ellipse(-3, -11, 3, 4.5, 0, 0, 6.2832); ctx.fill();
+      ctx.restore();
+      return;
+    }
+
+    var trunkH = [0, 0, 16, 28, 58, 86, 104, 118, 128, 150][s];
+    var trunkW = [0, 0, 2.5, 3, 6, 8, 10, 12, 14, 20][s];
+
+    // 줄기
+    ctx.strokeStyle = s >= 4 ? '#6b4a2a' : '#4f8a34';
+    ctx.lineWidth = trunkW;
+    ctx.beginPath(); ctx.moveTo(0, 0); ctx.lineTo(0, -trunkH); ctx.stroke();
+
+    if (s === 2) {                                  // 싹 — 잎 하나
+      leaf(4, -trunkH + 2, 11, 6, -0.5);
+    } else if (s === 3) {                           // 떡잎 — 좌우 한 쌍
+      leaf(-9, -trunkH + 4, 14, 7, 0.45);
+      leaf(9, -trunkH + 4, 14, 7, -0.45);
+    } else if (s >= 4) {
+      // 가지
+      var branches = [[], [], [], [], [], [[-1, 0.52], [1, 0.62]], [[-1, 0.46], [1, 0.58], [-1, 0.78]],
+                      [[-1, 0.42], [1, 0.52], [-1, 0.72], [1, 0.8]],
+                      [[-1, 0.4], [1, 0.5], [-1, 0.68], [1, 0.78]],
+                      [[-1, 0.34], [1, 0.44], [-1, 0.58], [1, 0.66], [-1, 0.82], [1, 0.88]]][s] || [];
+      ctx.strokeStyle = '#6b4a2a';
+      ctx.lineWidth = Math.max(2, trunkW * 0.45);
+      for (var i = 0; i < branches.length; i++) {
+        var dir = branches[i][0], f = branches[i][1];
+        var y0 = -trunkH * f;
+        var len = (s >= 9 ? 46 : 30) * (1 - f * 0.3);
+        ctx.beginPath();
+        ctx.moveTo(0, y0);
+        ctx.quadraticCurveTo(dir * len * 0.6, y0 - 6, dir * len, y0 - 16);
+        ctx.stroke();
+      }
+      // 잎 덩어리
+      if (s >= 6) {
+        var crown = s >= 9 ? [[0, -trunkH - 6, 46], [-40, -trunkH + 26, 32], [40, -trunkH + 26, 32],
+                              [-22, -trunkH + 56, 24], [22, -trunkH + 56, 24]]
+                 : s >= 7 ? [[0, -trunkH - 2, 34], [-28, -trunkH + 22, 24], [28, -trunkH + 22, 24]]
+                 : [[0, -trunkH - 2, 28], [-22, -trunkH + 18, 19], [22, -trunkH + 18, 19]];
+        ctx.fillStyle = '#3f7a33';
+        for (var k = 0; k < crown.length; k++) {
+          ctx.beginPath(); ctx.arc(crown[k][0], crown[k][1], crown[k][2], 0, 6.2832); ctx.fill();
+        }
+        ctx.fillStyle = 'rgba(140,210,110,0.5)';
+        for (var k2 = 0; k2 < crown.length; k2++) {
+          ctx.beginPath(); ctx.arc(crown[k2][0] - crown[k2][2] * 0.3, crown[k2][1] - crown[k2][2] * 0.35,
+                                   crown[k2][2] * 0.45, 0, 6.2832); ctx.fill();
+        }
+      } else {                                      // 4 줄기 / 5 가지 — 잎은 작게
+        ctx.fillStyle = '#4f8a34';
+        leaf(-14, -trunkH + 6, 16, 8, 0.5);
+        leaf(14, -trunkH + 6, 16, 8, -0.5);
+        if (s === 5) { leaf(-26, -trunkH + 30, 14, 7, 0.5); leaf(26, -trunkH + 30, 14, 7, -0.5); }
+      }
+      // 꽃 (7+) / 열매 (8+)
+      if (s >= 7) {
+        var fl = [[-30, -trunkH + 8], [26, -trunkH - 14], [6, -trunkH + 34], [-12, -trunkH - 22]];
+        for (var f2 = 0; f2 < fl.length; f2++) flower(fl[f2][0], fl[f2][1], s >= 9 ? 8 : 7);
+      }
+      if (s >= 8) {
+        ctx.fillStyle = '#e8443a';
+        var fr = [[-22, -trunkH + 30], [18, -trunkH + 10], [34, -trunkH + 36], [-6, -trunkH - 10]];
+        for (var f3 = 0; f3 < fr.length; f3++) {
+          ctx.beginPath(); ctx.arc(fr[f3][0], fr[f3][1], s >= 9 ? 7 : 6, 0, 6.2832); ctx.fill();
+        }
+      }
+    }
+    ctx.restore();
+
+    function leaf(x, y, rx, ry, rot) {
+      ctx.fillStyle = '#4f8a34';
+      ctx.beginPath(); ctx.ellipse(x, y, rx, ry, rot, 0, 6.2832); ctx.fill();
+    }
+    function flower(x, y, r) {
+      ctx.fillStyle = '#ffd3e4';
+      for (var p = 0; p < 5; p++) {
+        var a = (p / 5) * 6.2832;
+        ctx.beginPath();
+        ctx.ellipse(x + Math.cos(a) * r * 0.55, y + Math.sin(a) * r * 0.55, r * 0.46, r * 0.3, a, 0, 6.2832);
+        ctx.fill();
+      }
+      ctx.fillStyle = '#ffd84a';
+      ctx.beginPath(); ctx.arc(x, y, r * 0.3, 0, 6.2832); ctx.fill();
+    }
+  }
+
+  function drawGround() {
+    ctx.fillStyle = '#3f2a18';
+    ctx.fillRect(0, LY.GROUND_Y, W, LY.GROUND_H);
+    ctx.fillStyle = '#6d4a2a';
+    ctx.fillRect(0, LY.GROUND_Y, W, 2);
+  }
+
+  // --- 그리기: 지하 ------------------------------------------------------
+  function layerIndex(d) {
+    var L = T.LAYERS;
+    for (var i = 0; i < L.length; i++) if (d >= L[i].from && d <= L[i].to) return i;
+    return L.length - 1;
+  }
+
+  function drawCellIcon(x, y, cell, alpha) {
+    var name = E.CELL_NAMES[cell];
+    var col = CC[name];
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.translate(x, y);
+    if (name === 'SOIL') {
+      ctx.fillStyle = col.ink;
+      ctx.beginPath(); ctx.arc(-7, -5, 1.6, 0, 6.2832); ctx.fill();
+      ctx.beginPath(); ctx.arc(5, 3, 1.3, 0, 6.2832); ctx.fill();
+      ctx.beginPath(); ctx.arc(-2, 8, 1.1, 0, 6.2832); ctx.fill();
+    } else if (name === 'CLAY') {
+      ctx.fillStyle = col.fill;
+      ctx.fillRect(-16, -16, 32, 32);
+      ctx.strokeStyle = col.ink;
+      ctx.lineWidth = 1;
+      for (var i = -10; i <= 10; i += 5) {
+        ctx.beginPath(); ctx.moveTo(-14, i); ctx.lineTo(14, i); ctx.stroke();
+      }
+    } else if (name === 'ROCK') {
+      ctx.fillStyle = col.fill;
+      ctx.beginPath();
+      ctx.moveTo(-17, -10); ctx.lineTo(-6, -17); ctx.lineTo(12, -14);
+      ctx.lineTo(17, 2); ctx.lineTo(8, 16); ctx.lineTo(-10, 15); ctx.lineTo(-17, 4);
+      ctx.closePath(); ctx.fill();
+      ctx.strokeStyle = col.ink;                 // 금 — 형태로 구분되게
+      ctx.lineWidth = 1.4;
+      ctx.beginPath(); ctx.moveTo(-8, -12); ctx.lineTo(0, 0); ctx.lineTo(-4, 13); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(0, 0); ctx.lineTo(13, 4); ctx.stroke();
+    } else if (name === 'WATER') {
+      ctx.fillStyle = col.fill;
+      ctx.beginPath(); ctx.arc(0, 0, 15, 0, 6.2832); ctx.fill();
+      ctx.fillStyle = col.ink;
+      ctx.beginPath();
+      ctx.moveTo(0, -12);
+      ctx.quadraticCurveTo(9, -1, 9, 3);
+      ctx.quadraticCurveTo(9, 12, 0, 12);
+      ctx.quadraticCurveTo(-9, 12, -9, 3);
+      ctx.quadraticCurveTo(-9, -1, 0, -12);
+      ctx.closePath(); ctx.fill();
+      ctx.fillStyle = 'rgba(255,255,255,0.8)';
+      ctx.beginPath(); ctx.ellipse(-3, 3, 2.4, 3.4, -0.3, 0, 6.2832); ctx.fill();
+    } else if (name === 'NUTRIENT') {
+      ctx.fillStyle = col.fill;
+      ctx.beginPath(); ctx.arc(0, 0, 15, 0, 6.2832); ctx.fill();
+      ctx.fillStyle = col.ink;
+      var pts = [[-6, -5], [5, -6], [0, 3], [7, 6], [-6, 6]];
+      for (var p = 0; p < pts.length; p++) {
+        ctx.beginPath(); ctx.ellipse(pts[p][0], pts[p][1], 3.6, 2.6, 0.5, 0, 6.2832); ctx.fill();
+      }
+    } else if (name === 'MINERAL') {
+      ctx.fillStyle = col.fill;
+      ctx.beginPath(); ctx.arc(0, 0, 15, 0, 6.2832); ctx.fill();
+      ctx.fillStyle = col.ink;
+      ctx.beginPath();
+      ctx.moveTo(0, -14); ctx.lineTo(10, -4); ctx.lineTo(6, 13); ctx.lineTo(-6, 13);
+      ctx.lineTo(-10, -4); ctx.closePath(); ctx.fill();
+      ctx.fillStyle = 'rgba(255,255,255,0.75)';
+      ctx.beginPath();
+      ctx.moveTo(0, -11); ctx.lineTo(5, -3); ctx.lineTo(0, 9); ctx.lineTo(-2, -3);
+      ctx.closePath(); ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  function drawGrid() {
+    var top = E.topDepth(st);
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(0, GY, W, GRID_H);
+    ctx.clip();
+
+    for (var i = -1; i <= T.VIEW_ROWS; i++) {
+      var d = top + i;
+      var y = rowTop(d);
+      if (y > GY + GRID_H || y + CELL < GY) continue;
+      var li = layerIndex(Math.max(1, d));
+      var bg = LAYER_BG[li];
+      // 층 배경
+      var g = ctx.createLinearGradient(0, y, 0, y + CELL);
+      g.addColorStop(0, bg.top);
+      g.addColorStop(1, bg.bot);
+      ctx.fillStyle = g;
+      ctx.fillRect(0, y, W, CELL);
+
+      if (d < 1) continue;
+      var row = E.rowAt(st, d);
+      for (var c = 0; c < T.GRID_W; c++) {
+        var x = GX + c * CELL;
+        ctx.strokeStyle = bg.line;
+        ctx.lineWidth = 1;
+        ctx.strokeRect(x + 0.5, y + 0.5, CELL - 1, CELL - 1);
+        // 아직 안 내려간 행은 조금 어둡게 — 아래 정보가 보이되 지금 행이 돋보이게
+        var alpha = d <= st.depth ? 0.55 : 1;
+        drawCellIcon(x + CELL / 2, y + CELL / 2, row[c], alpha);
+      }
+      // 층 경계선
+      if (d === T.LAYERS[li].from && li > 0) {
+        ctx.strokeStyle = 'rgba(255,255,255,0.3)';
+        ctx.lineWidth = 1.5;
+        ctx.beginPath(); ctx.moveTo(0, y + 0.5); ctx.lineTo(W, y + 0.5); ctx.stroke();
+        ctx.fillStyle = 'rgba(255,255,255,0.72)';
+        ctx.font = '700 10px system-ui,-apple-system,"Segoe UI",sans-serif';
+        ctx.textAlign = 'right';
+        ctx.textBaseline = 'top';
+        ctx.fillText(T.LAYERS[li].name, W - 4, y + 3);
+      }
+    }
+    ctx.restore();
+  }
+
+  /** 깊이 눈금 — 격자 왼쪽 여백 */
+  function drawRuler() {
+    var top = E.topDepth(st);
+    ctx.save();
+    ctx.beginPath(); ctx.rect(0, GY, GX, GRID_H); ctx.clip();
+    ctx.fillStyle = 'rgba(0,0,0,0.28)';
+    ctx.fillRect(0, GY, GX, GRID_H);
+    ctx.font = '700 9px system-ui,-apple-system,"Segoe UI",sans-serif';
+    ctx.textAlign = 'right';
+    ctx.textBaseline = 'middle';
+    for (var i = -1; i <= T.VIEW_ROWS; i++) {
+      var d = top + i;
+      if (d < 1 || d % 10 !== 0) continue;
+      ctx.fillStyle = 'rgba(255,255,255,0.8)';
+      ctx.fillText(String(d), GX - 2, cellCY(d));
+    }
+    ctx.restore();
+  }
+
+  /** 최고 기록선 (점선 + 숫자). 넘어서면 0.5초 번쩍이고 사라진다. */
+  function drawBestLine() {
+    if (best.depth <= 0 || st.depth > best.depth) return;
+    var y = rowTop(best.depth + 1);
+    if (y < GY || y > GY + GRID_H) return;
+    ctx.save();
+    ctx.strokeStyle = 'rgba(255,216,74,0.85)';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    for (var x = GX; x < GX + T.GRID_W * CELL; x += 12) {
+      ctx.moveTo(x, y); ctx.lineTo(x + 7, y);
+    }
+    ctx.stroke();
+    ctx.fillStyle = 'rgba(255,216,74,0.95)';
+    ctx.font = '700 10px system-ui,-apple-system,"Segoe UI",sans-serif';
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'bottom';
+    ctx.fillText('최고 ' + best.depth, GX + 3, y - 2);
+    ctx.restore();
+  }
+
+  /** 뿌리 궤적 — 최근 5칸은 밝게 */
+  function drawRoot() {
+    ctx.save();
+    ctx.beginPath(); ctx.rect(0, GY - CELL, W, GRID_H + CELL); ctx.clip();
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    // 시작점: 지표면(깊이 0)의 가운데
+    var pts = [{ x: cellCX((T.GRID_W - 1) >> 1), y: cellCY(0) }];
+    for (var i = 0; i < st.path.length; i++) {
+      pts.push({ x: cellCX(st.path[i].col), y: cellCY(st.path[i].depth) });
+    }
+    var brightFrom = Math.max(0, pts.length - 6);
+    for (var k = 1; k < pts.length; k++) {
+      ctx.strokeStyle = k >= brightFrom ? '#e8c079' : 'rgba(150,110,66,0.65)';
+      ctx.lineWidth = 6;
+      ctx.beginPath();
+      ctx.moveTo(pts[k - 1].x, pts[k - 1].y);
+      ctx.lineTo(pts[k].x, pts[k].y);
+      ctx.stroke();
+    }
+    // 뿌리 끝
+    var tip = pts[pts.length - 1];
+    ctx.fillStyle = '#fff0cf';
+    ctx.beginPath(); ctx.arc(tip.x, tip.y, 6, 0, 6.2832); ctx.fill();
+    ctx.restore();
+  }
+
+  /** 후보 3칸: 테두리 + 소모량 + 획득량. 잠긴 칸은 회색 + 자물쇠 (E-2). */
+  function drawCandidates() {
+    if (mode !== MODE_PLAY || st.over) return;
+    var cs = E.candidates(st);
+    var pulse = 0.62 + 0.3 * Math.sin(now() * 0.006);
+    for (var i = 0; i < cs.length; i++) {
+      var k = cs[i];
+      var x = GX + k.col * CELL, y = rowTop(k.depth);
+      ctx.save();
+      if (k.rock) { ctx.restore(); continue; }    // R-3: 후보가 아니다
+      if (k.locked) {
+        ctx.strokeStyle = 'rgba(190,190,190,0.6)';
+        ctx.lineWidth = 1.5;
+        ctx.strokeRect(x + 1, y + 1, CELL - 2, CELL - 2);
+        ctx.fillStyle = 'rgba(20,20,24,0.5)';
+        ctx.fillRect(x + 1, y + 1, CELL - 2, CELL - 2);
+        // 자물쇠
+        ctx.strokeStyle = '#d8d8d8';
+        ctx.lineWidth = 2;
+        ctx.beginPath(); ctx.arc(x + CELL / 2, y + 17, 5, Math.PI, 0); ctx.stroke();
+        ctx.fillStyle = '#d8d8d8';
+        ctx.fillRect(x + CELL / 2 - 7, y + 17, 14, 10);
+      } else {
+        ctx.strokeStyle = 'rgba(255,245,210,' + pulse.toFixed(3) + ')';
+        ctx.lineWidth = 1.5;
+        ctx.strokeRect(x + 0.75, y + 0.75, CELL - 1.5, CELL - 1.5);
+      }
+      // 소모량 / 획득량
+      ctx.font = '800 11px system-ui,-apple-system,"Segoe UI",sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'bottom';
+      ctx.fillStyle = k.locked ? 'rgba(255,140,130,0.95)' : 'rgba(255,235,190,0.95)';
+      ctx.fillText('-' + k.cost, x + CELL / 2, y + CELL - 2);
+      if (k.gain > 0) {
+        ctx.textBaseline = 'top';
+        ctx.fillStyle = k.cell === E.CELL.WATER ? '#6fd0ff' : '#b6f06a';
+        ctx.fillText('+' + k.gain, x + CELL / 2, y + 2);
+      }
+      ctx.restore();
+    }
+  }
+
+  function drawParticles() {
+    for (var i = 0; i < parts.length; i++) {
+      var p = parts[i], f = p.age / p.life;
+      ctx.save();
+      ctx.globalAlpha = Math.max(0, 1 - f);
+      ctx.fillStyle = p.kind === 'w' ? '#6fd0ff' : (p.kind === 'n' ? '#b6f06a' : '#ffd84a');
+      ctx.beginPath(); ctx.arc(p.x, p.y, p.kind === 'n' ? 3 : 2.5, 0, 6.2832); ctx.fill();
+      ctx.restore();
+    }
+  }
+
+  // --- 그리기: HUD -------------------------------------------------------
+  function drawHud() {
+    ctx.save();
+    ctx.fillStyle = 'rgba(10,12,16,0.82)';
+    ctx.fillRect(0, 0, W, LY.HUD_H);
+
+    // 물 게이지
+    var bx = 12, by = 16, bw = 108, bh = 14;
+    var low = st.water <= T.LOW_WATER_WARN;
+    var pulse = low ? 0.6 + 0.4 * Math.sin(now() * 0.012) : 1;
+    ctx.fillStyle = 'rgba(255,255,255,0.14)';
+    ctx.fillRect(bx, by, bw, bh);
+    ctx.fillStyle = low ? 'rgba(255,90,80,' + pulse.toFixed(3) + ')' : '#49b4f0';
+    ctx.fillRect(bx, by, bw * Math.max(0, Math.min(1, st.water / st.cap)), bh);
+    ctx.strokeStyle = 'rgba(255,255,255,0.35)';
+    ctx.lineWidth = 1;
+    ctx.strokeRect(bx + 0.5, by + 0.5, bw - 1, bh - 1);
+    ctx.fillStyle = '#eaf6ff';
+    ctx.font = '700 12px system-ui,-apple-system,"Segoe UI",sans-serif';
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'top';
+    ctx.fillText('물 ' + st.water + '/' + st.cap, bx, by + bh + 3);
+
+    // 깊이
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = '#fff6e2';
+    ctx.font = '800 20px system-ui,-apple-system,"Segoe UI",sans-serif';
+    ctx.fillText('깊이 ' + st.depth, W / 2, 20);
+    ctx.fillStyle = 'rgba(255,230,180,0.7)';
+    ctx.font = '600 11px system-ui,-apple-system,"Segoe UI",sans-serif';
+    ctx.fillText(storageOk && best.depth ? '최고 ' + best.depth : '최고 —', W / 2, 39);
+
+    // 점수
+    ctx.textAlign = 'right';
+    ctx.fillStyle = '#fff6e2';
+    ctx.font = '800 19px system-ui,-apple-system,"Segoe UI",sans-serif';
+    ctx.fillText(String(st.score), W - 12, 20);
+    ctx.fillStyle = 'rgba(255,230,180,0.7)';
+    ctx.font = '600 11px system-ui,-apple-system,"Segoe UI",sans-serif';
+    ctx.fillText(E.STAGE_NAMES[st.stage], W - 12, 39);
+    ctx.restore();
+
+    if (overflowMsg > 0) {                      // E-4
+      ctx.save();
+      ctx.globalAlpha = Math.min(1, overflowMsg / 0.3);
+      ctx.fillStyle = '#ffd84a';
+      ctx.font = '800 13px system-ui,-apple-system,"Segoe UI",sans-serif';
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'bottom';
+      ctx.fillText('넘침 +0', 12, 14);
+      ctx.restore();
+    }
+  }
+
+  function drawBanner() {
+    if (!banner) return;
+    var f = banner.age / banner.life;
+    if (f >= 1) { banner = null; return; }
+    ctx.save();
+    ctx.globalAlpha = Math.min(1, (1 - f) * 2.4);
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = '#fff3b0';
+    ctx.shadowColor = '#ffd84a';
+    ctx.shadowBlur = 14;
+    ctx.font = '800 26px system-ui,-apple-system,"Segoe UI",sans-serif';
+    ctx.fillText(banner.text, W / 2, 120 - f * 20);
+    ctx.restore();
+  }
+
+  function drawTitle() {
+    ctx.save();
+    ctx.fillStyle = 'rgba(8,10,14,0.72)';
+    ctx.fillRect(0, 0, W, H);
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = '#fff6e2';
+    ctx.shadowColor = 'rgba(255,216,120,0.5)';
+    ctx.shadowBlur = 18;
+    ctx.font = '800 42px system-ui,-apple-system,"Segoe UI",sans-serif';
+    ctx.fillText('뿌리 내리기', W / 2, 360);
+    ctx.shadowBlur = 0;
+    var a = 0.5 + 0.45 * Math.sin(now() * 0.005);
+    ctx.fillStyle = 'rgba(255,255,255,' + a.toFixed(3) + ')';
+    ctx.font = '700 18px system-ui,-apple-system,"Segoe UI",sans-serif';
+    ctx.fillText('탭해서 시작', W / 2, 430);
+    if (best.depth > 0) {
+      ctx.fillStyle = 'rgba(255,230,180,0.75)';
+      ctx.font = '600 14px system-ui,-apple-system,"Segoe UI",sans-serif';
+      ctx.fillText('최고 깊이 ' + best.depth + ' · 점수 ' + best.score, W / 2, 476);
+    }
+    ctx.restore();
+  }
+
+  function drawOver() {
+    ctx.save();
+    ctx.fillStyle = 'rgba(8,10,14,0.86)';
+    ctx.fillRect(0, 0, W, H);
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+
+    drawTree(st.stage, W / 2, 420);
+
+    ctx.fillStyle = '#fff6e2';
+    ctx.font = '800 30px system-ui,-apple-system,"Segoe UI",sans-serif';
+    ctx.fillText('깊이 ' + st.depth + ' / 점수 ' + st.score, W / 2, 500);
+
+    // 다음 단계까지 남은 양분 (STAGES[stage]가 곧 다음 단계다)
+    var need = st.stage < T.STAGES.length ? T.STAGES[st.stage].need - st.nutrient : 0;
+    ctx.fillStyle = 'rgba(255,230,180,0.85)';
+    ctx.font = '600 16px system-ui,-apple-system,"Segoe UI",sans-serif';
+    ctx.fillText(st.stage >= 9 ? '거목까지 키웠다'
+      : E.STAGE_NAMES[st.stage] + ' · ' + T.STAGES[st.stage].n + '까지 양분 ' + Math.max(0, need),
+      W / 2, 536);
+
+    var a = 0.5 + 0.45 * Math.sin(now() * 0.005);
+    ctx.fillStyle = 'rgba(255,255,255,' + a.toFixed(3) + ')';
+    ctx.font = '700 18px system-ui,-apple-system,"Segoe UI",sans-serif';
+    ctx.fillText('탭해서 다시', W / 2, 600);
+    ctx.restore();
+  }
+
+  // --- 화면 맞춤 ---------------------------------------------------------
+  function resize() {
+    var vw = window.innerWidth || W, vh = window.innerHeight || H;
+    var s = Math.min(vw / W, vh / H);
+    canvas.style.width = (W * s) + 'px';
+    canvas.style.height = (H * s) + 'px';
+  }
+  window.addEventListener('resize', resize);
+  window.addEventListener('orientationchange', resize);
+  resize();
+
+  // --- 루프 --------------------------------------------------------------
+  var last = 0, lastDrawAt = 0;
+  function frame(nowMs) {
+    var dt = last ? Math.min(0.05, (nowMs - last) / 1000) : 0;
+    last = nowMs;
+    E.step(st, dt);
+
+    // 스크롤 애니메이션은 렌더 전용. 로직은 이미 내려가 있다 (DoD-5).
+    if (scrollPx > 0) {
+      scrollPx = Math.max(0, scrollPx - dt * 1000 * (CELL / Math.max(1, T.SCROLL_MS)));
+    }
+    for (var i = parts.length - 1; i >= 0; i--) {
+      var p = parts[i];
+      p.age += dt; p.x += p.vx * dt; p.y += p.vy * dt;
+      if (p.kind !== 'n') p.vy += 180 * dt;
+      if (p.age >= p.life) parts.splice(i, 1);
+    }
+    if (banner) banner.age += dt;
+    if (overflowMsg > 0) overflowMsg = Math.max(0, overflowMsg - dt);
+    if (flashBest > 0) flashBest = Math.max(0, flashBest - dt);
+
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.clearRect(0, 0, W, H);
+    drawSky();
+    drawTree(st.stage, W / 2, LY.GROUND_Y);
+    drawGround();
+    drawGrid();
+    drawBestLine();
+    drawRoot();
+    drawCandidates();
+    drawRuler();
+    drawParticles();
+    if (flashBest > 0) {
+      ctx.save();
+      ctx.globalAlpha = flashBest;
+      ctx.fillStyle = 'rgba(255,216,74,0.25)';
+      ctx.fillRect(0, GY, W, GRID_H);
+      ctx.restore();
+    }
+    drawHud();
+    drawBanner();
+    if (mode === MODE_TITLE) drawTitle();
+    else if (mode === MODE_OVER) drawOver();
+
+    lastDrawAt = now();
+    requestAnimationFrame(frame);
+  }
+  requestAnimationFrame(frame);
+
+  // QA 계측용 훅 (DoD-5 / DoD-14). 게임 로직은 이 객체를 읽지 않는다.
+  window.__ROOTDIG__ = {
+    engine: E,
+    get state() { return st; },
+    get mode() { return mode; },
+    get timing() { return { input: lastInputAt, apply: lastApplyAt, draw: lastDrawAt }; },
+    tapDir: digDir,
+    tapAt: function (x, y) { var h = pickAt(x, y); return h ? doDig(h.col) : false; }
+  };
+})();
+</script>
+</body>
+</html>
