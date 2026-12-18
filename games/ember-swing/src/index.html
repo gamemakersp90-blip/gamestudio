@@ -1,0 +1,584 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="theme-color" content="#0a0611">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>불씨 타고 오르기</title>
+<style>
+  * { margin:0; padding:0; box-sizing:border-box; }
+  html, body {
+    width:100%; height:100%; overflow:hidden; background:#07040c;
+    -webkit-tap-highlight-color:transparent; -webkit-user-select:none; user-select:none;
+    touch-action:none; overscroll-behavior:none;
+  }
+  body { display:flex; align-items:center; justify-content:center; }
+  canvas { display:block; touch-action:none; }
+</style>
+</head>
+<body>
+<canvas id="c" width="390" height="844"></canvas>
+<script src="engine.js"></script>
+<script>
+(function () {
+  'use strict';
+
+  var E = window.EmberSwing;
+  var CFG = E.CONFIG;
+  var W = CFG.W, H = CFG.H;
+  var DT = 1 / 120;                 // 엔진 고정 스텝. 자동 QA(sim.js)와 같은 값이다.
+
+  var canvas = document.getElementById('c');
+  var ctx = canvas.getContext('2d');
+
+  // --- 화면 맞추기 (D-010: 내부 해상도 고정 후 통째로 스케일) ----------
+  function fit() {
+    var vw = window.innerWidth, vh = window.innerHeight;
+    var s = Math.min(vw / W, vh / H);
+    canvas.style.width = (W * s) + 'px';
+    canvas.style.height = (H * s) + 'px';
+  }
+  window.addEventListener('resize', fit);
+  window.addEventListener('orientationchange', fit);
+  fit();
+
+  // --- 상태 -------------------------------------------------------------
+  var MODE_TITLE = 0, MODE_PLAY = 1, MODE_OVER = 2;
+  var mode = MODE_TITLE;
+  var st = E.createGame({ seed: (Date.now() & 0x7fffffff) >>> 0 });
+  var pressed = false;
+  var camY = 0, camTarget = 0;
+  var shake = 0;
+  var overAt = 0;
+  var best = 0;
+  try { best = parseFloat(localStorage.getItem('ember-swing-best') || '0') || 0; } catch (e) { best = 0; }
+
+  var trail = [];        // 플레이어 잔상
+  var sparks = [];       // 입자
+  var rings = [];        // 헛손질·부착 링
+  var wisps = [];        // 어둠에서 피어오르는 연기
+
+  // 장식용 난수는 Math.random을 써도 된다 (로직 난수는 엔진의 시드 PRNG만 쓴다).
+  function rnd(a, b) { return a + Math.random() * (b - a); }
+
+  function startGame() {
+    st = E.createGame({ seed: (Date.now() & 0x7fffffff) >>> 0 });
+    trail.length = 0; sparks.length = 0; rings.length = 0; wisps.length = 0;
+    camY = st.player.y - H * 0.38;
+    camTarget = camY;
+    shake = 0;
+    mode = MODE_PLAY;
+  }
+
+  // --- 입력 -------------------------------------------------------------
+  function down(ev) {
+    if (ev.cancelable) ev.preventDefault();
+    if (mode === MODE_TITLE) { startGame(); pressed = true; return; }
+    if (mode === MODE_OVER) {
+      if (performance.now() - overAt > 400) startGame();   // 죽은 탭으로 바로 재시작되지 않게
+      return;
+    }
+    pressed = true;
+  }
+  function up(ev) {
+    if (ev.cancelable) ev.preventDefault();
+    pressed = false;
+  }
+  canvas.addEventListener('pointerdown', down);
+  window.addEventListener('pointerup', up);
+  window.addEventListener('pointercancel', up);
+  window.addEventListener('keydown', function (ev) {
+    if (ev.code === 'Space' || ev.code === 'Enter') { ev.preventDefault(); down(ev); }
+  });
+  window.addEventListener('keyup', function (ev) {
+    if (ev.code === 'Space' || ev.code === 'Enter') { ev.preventDefault(); up(ev); }
+  });
+  // 백그라운드로 가면 손을 뗀 것으로 본다
+  document.addEventListener('visibilitychange', function () { if (document.hidden) pressed = false; });
+
+  // --- 이벤트 → 연출 ----------------------------------------------------
+  function burstSparks(x, y, n, hue, speed) {
+    for (var i = 0; i < n; i++) {
+      var a = rnd(0, Math.PI * 2), s = rnd(speed * 0.3, speed);
+      sparks.push({
+        x: x, y: y, vx: Math.cos(a) * s, vy: Math.sin(a) * s,
+        life: rnd(0.35, 0.95), age: 0, hue: hue + rnd(-12, 12), size: rnd(1.4, 3.4)
+      });
+    }
+  }
+
+  function handleEvents() {
+    var evs = E.drainEvents(st);
+    for (var i = 0; i < evs.length; i++) {
+      var ev = evs[i];
+      if (ev.type === 'attach') {
+        rings.push({ x: ev.x, y: ev.y, r: 26, age: 0, life: 0.3, w: 3, hue: 38 });
+      } else if (ev.type === 'release') {
+        burstSparks(ev.x, ev.y, 16, 32, 320);
+        rings.push({ x: ev.x, y: ev.y, r: 8, age: 0, life: 0.42, w: 4, hue: 40 });
+        shake = Math.max(shake, 3.5);
+      } else if (ev.type === 'burnout') {
+        burstSparks(ev.x, ev.y, 9, 14, 170);          // 벌칙 연출: 약하고 탁하게
+        rings.push({ x: ev.x, y: ev.y, r: 8, age: 0, life: 0.3, w: 2, hue: 10 });
+      } else if (ev.type === 'whiff') {
+        rings.push({ x: ev.x, y: ev.y, r: 10, age: 0, life: 0.22, w: 2, hue: 210 });
+      } else if (ev.type === 'bounce') {
+        burstSparks(ev.x, ev.y, 5, 30, 130);
+        shake = Math.max(shake, 2);
+      } else if (ev.type === 'death') {
+        burstSparks(ev.x, ev.y, 40, 20, 420);
+        shake = 14;
+        mode = MODE_OVER;
+        overAt = performance.now();
+        var h = E.heightM(st);
+        if (h > best) {
+          best = h;
+          try { localStorage.setItem('ember-swing-best', String(best)); } catch (e) {}
+        }
+      }
+    }
+  }
+
+  // --- 연출 갱신 --------------------------------------------------------
+  function stepFx(dt) {
+    var p = st.player;
+    if (mode === MODE_PLAY) {
+      trail.push({ x: p.x, y: p.y, age: 0 });
+      if (trail.length > 42) trail.shift();
+    }
+    var i;
+    for (i = trail.length - 1; i >= 0; i--) {
+      trail[i].age += dt;
+      if (trail[i].age > 0.5) trail.splice(i, 1);
+    }
+    for (i = sparks.length - 1; i >= 0; i--) {
+      var s = sparks[i];
+      s.age += dt;
+      s.vy += CFG.GRAVITY * 0.35 * dt;
+      s.x += s.vx * dt; s.y += s.vy * dt;
+      s.vx *= 0.97; s.vy *= 0.97;
+      if (s.age >= s.life) sparks.splice(i, 1);
+    }
+    for (i = rings.length - 1; i >= 0; i--) {
+      rings[i].age += dt;
+      if (rings[i].age >= rings[i].life) rings.splice(i, 1);
+    }
+    // 어둠에서 피어오르는 연기
+    if (mode === MODE_PLAY && Math.random() < dt * 26) {
+      wisps.push({ x: rnd(CFG.WALL_L, CFG.WALL_R), y: st.hazardY + rnd(-10, 18), age: 0, life: rnd(1.1, 2.3), sway: rnd(-16, 16), size: rnd(7, 20) });
+    }
+    for (i = wisps.length - 1; i >= 0; i--) {
+      var w = wisps[i];
+      w.age += dt;
+      w.y += 34 * dt;
+      w.x += Math.sin(w.age * 2.2) * w.sway * dt;
+      if (w.age >= w.life) wisps.splice(i, 1);
+    }
+    if (shake > 0) shake = Math.max(0, shake - dt * 26);
+  }
+
+  // --- 그리기 -----------------------------------------------------------
+  function sy(worldY) { return H - (worldY - camY); }   // 월드 y(위 양수) → 화면 y
+
+  function drawBackground() {
+    var g = ctx.createLinearGradient(0, 0, 0, H);
+    g.addColorStop(0, '#120a1c');
+    g.addColorStop(0.55, '#0c0714');
+    g.addColorStop(1, '#07040c');
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, W, H);
+
+    // 굴뚝 안쪽 깊이감: 세로 줄무늬를 카메라에 맞춰 스크롤
+    ctx.save();
+    ctx.globalAlpha = 0.5;
+    var period = 220;
+    var off = ((camY % period) + period) % period;
+    for (var k = -1; k < H / period + 2; k++) {
+      var yy = H - (k * period - off);
+      var gg = ctx.createLinearGradient(0, yy - 60, 0, yy + 60);
+      gg.addColorStop(0, 'rgba(255,150,60,0)');
+      gg.addColorStop(0.5, 'rgba(255,150,60,0.035)');
+      gg.addColorStop(1, 'rgba(255,150,60,0)');
+      ctx.fillStyle = gg;
+      ctx.fillRect(CFG.WALL_L, yy - 60, CFG.WALL_R - CFG.WALL_L, 120);
+    }
+    ctx.restore();
+  }
+
+  function drawWalls() {
+    var lw = CFG.WALL_L, rw = CFG.WALL_R;
+    // 벽면
+    ctx.fillStyle = '#0a0612';
+    ctx.fillRect(0, 0, lw, H);
+    ctx.fillRect(rw, 0, W - rw, H);
+    // 안쪽 림 라이트 (불빛이 벽을 비추는 느낌)
+    var gl = ctx.createLinearGradient(lw - 14, 0, lw + 2, 0);
+    gl.addColorStop(0, 'rgba(255,130,40,0)');
+    gl.addColorStop(1, 'rgba(255,130,40,0.20)');
+    ctx.fillStyle = gl; ctx.fillRect(lw - 14, 0, 16, H);
+    var gr = ctx.createLinearGradient(rw + 14, 0, rw - 2, 0);
+    gr.addColorStop(0, 'rgba(255,130,40,0)');
+    gr.addColorStop(1, 'rgba(255,130,40,0.20)');
+    ctx.fillStyle = gr; ctx.fillRect(rw - 2, 0, 16, H);
+
+    // 벽돌 결 — 카메라를 따라 흐른다
+    ctx.save();
+    ctx.strokeStyle = 'rgba(255,170,90,0.07)';
+    ctx.lineWidth = 1;
+    var period = 46;
+    var off = ((camY % period) + period) % period;
+    for (var k = -1; k < H / period + 2; k++) {
+      var yy = Math.round(H - (k * period - off)) + 0.5;
+      ctx.beginPath();
+      ctx.moveTo(0, yy); ctx.lineTo(lw, yy);
+      ctx.moveTo(rw, yy); ctx.lineTo(W, yy);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  function drawEmber(e, held, holdFrac) {
+    var x = e.x, y = sy(e.y);
+    if (y < -80 || y > H + 80) return;
+
+    if (!e.alive) {
+      // 꺼진 재
+      ctx.fillStyle = 'rgba(120,110,118,0.30)';
+      ctx.beginPath(); ctx.arc(x, y, 4.5, 0, 6.2832); ctx.fill();
+      ctx.strokeStyle = 'rgba(150,140,150,0.16)';
+      ctx.lineWidth = 1;
+      ctx.beginPath(); ctx.arc(x, y, 8, 0, 6.2832); ctx.stroke();
+      return;
+    }
+
+    var pulse = 1 + 0.08 * Math.sin(performance.now() * 0.006 + e.id * 1.7);
+    // 바깥 발광
+    var g = ctx.createRadialGradient(x, y, 0, x, y, 46 * pulse);
+    g.addColorStop(0, 'rgba(255,205,120,0.55)');
+    g.addColorStop(0.35, 'rgba(255,130,40,0.26)');
+    g.addColorStop(1, 'rgba(255,90,20,0)');
+    ctx.fillStyle = g;
+    ctx.beginPath(); ctx.arc(x, y, 46 * pulse, 0, 6.2832); ctx.fill();
+    // 심지
+    ctx.fillStyle = '#ffd9a0';
+    ctx.beginPath(); ctx.arc(x, y, 6.5 * pulse, 0, 6.2832); ctx.fill();
+    ctx.fillStyle = '#fff6e2';
+    ctx.beginPath(); ctx.arc(x, y, 3.2 * pulse, 0, 6.2832); ctx.fill();
+
+    // 잡고 있는 동안 남은 시간 링 (R-9를 글자 없이 알린다)
+    if (held) {
+      var frac = Math.max(0, 1 - holdFrac);
+      ctx.save();
+      ctx.lineWidth = 3.5;
+      ctx.strokeStyle = 'rgba(70,50,60,0.55)';
+      ctx.beginPath(); ctx.arc(x, y, 18, 0, 6.2832); ctx.stroke();
+      ctx.strokeStyle = frac > 0.33 ? '#ffb347' : '#ff5a3c';
+      ctx.shadowColor = ctx.strokeStyle; ctx.shadowBlur = 8;
+      ctx.beginPath();
+      ctx.arc(x, y, 18, -Math.PI / 2, -Math.PI / 2 + frac * 6.2832);
+      ctx.stroke();
+      ctx.restore();
+    }
+  }
+
+  /* 지금 누르면 걸릴 불씨를 미리 보여 준다.
+   * 이게 없으면 초보는 범위 밖에서 누르고도 왜 아무 일이 없었는지 알 수 없다.
+   * 조준용 표시일 뿐 물리는 건드리지 않는다. */
+  function drawGrabTarget() {
+    var p = st.player;
+    if (p.attached) return;
+    var e = E.findAnchor(st);
+    if (!e) return;
+    var x = e.x, y = sy(e.y);
+    var py = sy(p.y);
+    var t = performance.now() * 0.004;
+    var pulse = 1 + 0.10 * Math.sin(t * 2);
+
+    ctx.save();
+    // 플레이어 → 대상 불씨를 잇는 가는 점선. "여기에 걸린다"를 선으로 말한다.
+    ctx.strokeStyle = 'rgba(255,255,255,0.28)';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.moveTo(p.x, py);
+    ctx.lineTo(x, y);
+    ctx.stroke();
+
+    // 조준 링 두 겹
+    ctx.strokeStyle = 'rgba(255,255,255,0.85)';
+    ctx.lineWidth = 2.2;
+    ctx.shadowColor = 'rgba(255,255,255,0.9)';
+    ctx.shadowBlur = 10;
+    ctx.beginPath(); ctx.arc(x, y, 22 * pulse, 0, 6.2832); ctx.stroke();
+    ctx.globalAlpha = 0.45;
+    ctx.lineWidth = 1.2;
+    ctx.beginPath(); ctx.arc(x, y, 29 * pulse, 0, 6.2832); ctx.stroke();
+    ctx.restore();
+  }
+
+  function drawRope() {
+    var p = st.player;
+    if (!p.attached) return;
+    var e = null;
+    for (var i = 0; i < st.embers.length; i++) if (st.embers[i].id === p.anchorId) { e = st.embers[i]; break; }
+    if (!e) return;
+    var x1 = e.x, y1 = sy(e.y), x2 = p.x, y2 = sy(p.y);
+    var g = ctx.createLinearGradient(x1, y1, x2, y2);
+    g.addColorStop(0, 'rgba(255,190,110,0.95)');
+    g.addColorStop(1, 'rgba(255,120,50,0.65)');
+    ctx.save();
+    ctx.strokeStyle = g;
+    ctx.lineWidth = 2.4;
+    ctx.shadowColor = 'rgba(255,150,60,0.9)';
+    ctx.shadowBlur = 10;
+    ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke();
+    ctx.restore();
+  }
+
+  function drawTrail() {
+    for (var i = 0; i < trail.length; i++) {
+      var t = trail[i];
+      var a = (1 - t.age / 0.5) * (i / trail.length) * 0.55;
+      if (a <= 0) continue;
+      var r = 2 + 5 * (i / trail.length);
+      ctx.fillStyle = 'rgba(255,' + (140 + ((i * 3) % 60)) + ',60,' + a.toFixed(3) + ')';
+      ctx.beginPath(); ctx.arc(t.x, sy(t.y), r, 0, 6.2832); ctx.fill();
+    }
+  }
+
+  function drawPlayer() {
+    var p = st.player;
+    var x = p.x, y = sy(p.y);
+    var good = E.isGoodRelease(st);
+
+    // 좋은 타이밍 표시 — 핵심 재미의 교육 장치
+    if (good) {
+      var pr = 20 + 3 * Math.sin(performance.now() * 0.02);
+      ctx.save();
+      ctx.strokeStyle = 'rgba(150,240,255,0.95)';
+      ctx.lineWidth = 2.5;
+      ctx.shadowColor = 'rgba(150,240,255,0.9)';
+      ctx.shadowBlur = 14;
+      ctx.beginPath(); ctx.arc(x, y, pr, 0, 6.2832); ctx.stroke();
+      // 위로 솟는다는 방향 신호
+      ctx.beginPath();
+      ctx.moveTo(x - 7, y - pr - 5); ctx.lineTo(x, y - pr - 13); ctx.lineTo(x + 7, y - pr - 5);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    var g = ctx.createRadialGradient(x, y, 0, x, y, 30);
+    g.addColorStop(0, 'rgba(255,245,215,0.95)');
+    g.addColorStop(0.3, 'rgba(255,170,70,0.55)');
+    g.addColorStop(1, 'rgba(255,100,30,0)');
+    ctx.fillStyle = g;
+    ctx.beginPath(); ctx.arc(x, y, 30, 0, 6.2832); ctx.fill();
+    ctx.fillStyle = '#fffaf0';
+    ctx.beginPath(); ctx.arc(x, y, 6.2, 0, 6.2832); ctx.fill();
+  }
+
+  function drawSparks() {
+    for (var i = 0; i < sparks.length; i++) {
+      var s = sparks[i];
+      var a = 1 - s.age / s.life;
+      ctx.fillStyle = 'hsla(' + s.hue.toFixed(0) + ',100%,' + (58 + 22 * a).toFixed(0) + '%,' + (a * 0.9).toFixed(3) + ')';
+      ctx.beginPath(); ctx.arc(s.x, sy(s.y), s.size * a + 0.6, 0, 6.2832); ctx.fill();
+    }
+  }
+
+  function drawRings() {
+    for (var i = 0; i < rings.length; i++) {
+      var r = rings[i];
+      var k = r.age / r.life;
+      ctx.strokeStyle = 'hsla(' + r.hue + ',100%,70%,' + ((1 - k) * 0.8).toFixed(3) + ')';
+      ctx.lineWidth = r.w * (1 - k) + 0.5;
+      ctx.beginPath(); ctx.arc(r.x, sy(r.y), r.r + k * 34, 0, 6.2832); ctx.stroke();
+    }
+  }
+
+  function drawDarkness() {
+    var hy = sy(st.hazardY);
+    if (hy > H + 60) return;
+
+    // 피어오르는 연기 (어둠 위에 먼저)
+    for (var i = 0; i < wisps.length; i++) {
+      var w = wisps[i];
+      var a = (1 - w.age / w.life) * 0.22;
+      var wy = sy(w.y);
+      var g2 = ctx.createRadialGradient(w.x, wy, 0, w.x, wy, w.size);
+      g2.addColorStop(0, 'rgba(90,40,80,' + a.toFixed(3) + ')');
+      g2.addColorStop(1, 'rgba(90,40,80,0)');
+      ctx.fillStyle = g2;
+      ctx.beginPath(); ctx.arc(w.x, wy, w.size, 0, 6.2832); ctx.fill();
+    }
+
+    // 경계 위쪽 번짐
+    var gg = ctx.createLinearGradient(0, hy - 90, 0, hy + 4);
+    gg.addColorStop(0, 'rgba(10,2,12,0)');
+    gg.addColorStop(0.65, 'rgba(14,3,16,0.55)');
+    gg.addColorStop(1, 'rgba(8,1,10,0.95)');
+    ctx.fillStyle = gg;
+    ctx.fillRect(0, hy - 90, W, 94);
+
+    // 들쭉날쭉한 경계선
+    var t = performance.now() * 0.0016;
+    ctx.beginPath();
+    ctx.moveTo(0, H + 10);
+    ctx.lineTo(0, hy);
+    for (var x = 0; x <= W; x += 10) {
+      var yy = hy
+        + Math.sin(x * 0.045 + t * 2.1) * 6
+        + Math.sin(x * 0.017 - t * 1.3) * 9;
+      ctx.lineTo(x, yy);
+    }
+    ctx.lineTo(W, H + 10);
+    ctx.closePath();
+    ctx.fillStyle = '#07010a';
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(214,66,42,0.55)';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+  }
+
+  function fmt(m) { return (m >= 100 ? m.toFixed(0) : m.toFixed(1)); }
+
+  function drawHud() {
+    var h = E.heightM(st);
+    ctx.save();
+    ctx.textAlign = 'center';
+    ctx.fillStyle = 'rgba(255,240,220,0.96)';
+    ctx.font = '700 46px system-ui,-apple-system,"Segoe UI",sans-serif';
+    ctx.shadowColor = 'rgba(0,0,0,0.75)'; ctx.shadowBlur = 10;
+    ctx.fillText(fmt(h) + 'm', W / 2, 62);
+    ctx.font = '600 15px system-ui,-apple-system,"Segoe UI",sans-serif';
+    ctx.fillStyle = 'rgba(255,200,150,0.62)';
+    ctx.fillText('최고 ' + fmt(best) + 'm', W / 2, 86);
+    ctx.restore();
+  }
+
+  function drawTitle() {
+    ctx.fillStyle = 'rgba(6,3,10,0.72)';
+    ctx.fillRect(0, 0, W, H);
+    ctx.save();
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#ffd9a0';
+    ctx.shadowColor = 'rgba(255,140,50,0.8)'; ctx.shadowBlur = 24;
+    ctx.font = '800 42px system-ui,-apple-system,"Segoe UI",sans-serif';
+    ctx.fillText('불씨 타고', W / 2, 300);
+    ctx.fillText('오르기', W / 2, 350);
+    ctx.shadowBlur = 0;
+    ctx.font = '500 17px system-ui,-apple-system,"Segoe UI",sans-serif';
+    ctx.fillStyle = 'rgba(255,230,200,0.85)';
+    ctx.fillText('눌러서 불씨를 잡고,', W / 2, 426);
+    ctx.fillText('몸이 위로 솟을 때 떼세요', W / 2, 452);
+
+    ctx.font = '600 14px system-ui,-apple-system,"Segoe UI",sans-serif';
+    ctx.fillStyle = 'rgba(255,255,255,0.9)';
+    ctx.fillText('흰 링 = 지금 잡히는 불씨', W / 2, 496);
+    ctx.fillStyle = 'rgba(150,240,255,0.9)';
+    ctx.fillText('청록 링 = 지금이 떼는 타이밍', W / 2, 518);
+
+    // 깜빡이는 손가락 표시
+    var a = 0.45 + 0.45 * Math.sin(performance.now() * 0.005);
+    ctx.fillStyle = 'rgba(255,255,255,' + a.toFixed(3) + ')';
+    ctx.beginPath(); ctx.arc(W / 2, 596, 26, 0, 6.2832); ctx.fill();
+    ctx.strokeStyle = 'rgba(255,255,255,' + (a * 0.6).toFixed(3) + ')';
+    ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.arc(W / 2, 596, 40, 0, 6.2832); ctx.stroke();
+    ctx.fillStyle = 'rgba(255,230,200,0.75)';
+    ctx.font = '600 15px system-ui,-apple-system,"Segoe UI",sans-serif';
+    ctx.fillText('아무 곳이나 탭', W / 2, 666);
+    if (best > 0) {
+      ctx.fillStyle = 'rgba(255,200,150,0.55)';
+      ctx.fillText('최고 기록 ' + fmt(best) + 'm', W / 2, 700);
+    }
+    ctx.restore();
+  }
+
+  function drawOver() {
+    ctx.fillStyle = 'rgba(6,3,10,0.78)';
+    ctx.fillRect(0, 0, W, H);
+    var h = E.heightM(st);
+    ctx.save();
+    ctx.textAlign = 'center';
+    ctx.fillStyle = 'rgba(255,120,80,0.95)';
+    ctx.font = '700 20px system-ui,-apple-system,"Segoe UI",sans-serif';
+    ctx.fillText('어둠에 삼켜졌다', W / 2, 322);
+
+    ctx.fillStyle = '#ffd9a0';
+    ctx.shadowColor = 'rgba(255,140,50,0.7)'; ctx.shadowBlur = 20;
+    ctx.font = '800 62px system-ui,-apple-system,"Segoe UI",sans-serif';
+    ctx.fillText(fmt(h) + 'm', W / 2, 400);
+    ctx.shadowBlur = 0;
+
+    ctx.font = '600 16px system-ui,-apple-system,"Segoe UI",sans-serif';
+    ctx.fillStyle = h >= best - 0.001 && h > 0
+      ? 'rgba(150,240,255,0.95)' : 'rgba(255,200,150,0.6)';
+    ctx.fillText(h >= best - 0.001 && h > 0 ? '최고 기록!' : '최고 ' + fmt(best) + 'm', W / 2, 434);
+
+    var a = 0.4 + 0.45 * Math.sin(performance.now() * 0.005);
+    ctx.fillStyle = 'rgba(255,240,220,' + a.toFixed(3) + ')';
+    ctx.font = '700 19px system-ui,-apple-system,"Segoe UI",sans-serif';
+    ctx.fillText('탭해서 다시', W / 2, 540);
+    ctx.restore();
+  }
+
+  // --- 루프 -------------------------------------------------------------
+  var last = performance.now();
+  var acc = 0;
+
+  function frame(now) {
+    var dt = (now - last) / 1000;
+    last = now;
+    if (dt > 0.25) dt = 0.25;        // 탭 복귀 시 한 번에 몰아 돌리지 않는다
+    acc += dt;
+
+    var guard = 0;
+    while (acc >= DT && guard++ < 10) {
+      if (mode === MODE_PLAY) {
+        E.step(st, DT, { pressed: pressed });
+        handleEvents();
+      }
+      stepFx(DT);
+      acc -= DT;
+    }
+
+    // 카메라
+    camTarget = st.player.y - H * 0.38;
+    var minCam = st.hazardY - H * 0.55;
+    if (camTarget < minCam) camTarget = minCam;
+    camY += (camTarget - camY) * Math.min(1, dt * 9);
+
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.clearRect(0, 0, W, H);
+    if (shake > 0.05) {
+      ctx.translate(rnd(-shake, shake), rnd(-shake, shake));
+    }
+
+    drawBackground();
+    drawWalls();
+
+    for (var i = 0; i < st.embers.length; i++) {
+      var e = st.embers[i];
+      drawEmber(e, st.player.attached && e.id === st.player.anchorId, st.player.holdT / CFG.BURN_TIME);
+    }
+    if (mode === MODE_PLAY) drawGrabTarget();
+    drawRope();
+    drawRings();
+    drawTrail();
+    if (mode !== MODE_OVER) drawPlayer();
+    drawSparks();
+    drawDarkness();
+
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    if (mode === MODE_PLAY) drawHud();
+    else if (mode === MODE_TITLE) drawTitle();
+    else drawOver();
+
+    requestAnimationFrame(frame);
+  }
+  requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>

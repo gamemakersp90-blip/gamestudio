@@ -1,0 +1,563 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<title>자라는 씨앗 (tile-bloom)</title>
+<style>
+  html, body { margin: 0; padding: 0; background: #0d1410; height: 100%; overflow: hidden; }
+  body { display: flex; align-items: center; justify-content: center; touch-action: none; }
+  canvas { display: block; touch-action: none; background: #0d1410; }
+</style>
+</head>
+<body>
+<canvas id="c" width="390" height="844"></canvas>
+<script src="engine.js"></script>
+<script>
+(function () {
+  'use strict';
+  var E = (typeof TileBloom !== 'undefined') ? TileBloom : window.TileBloom;
+  var canvas = document.getElementById('c');
+  var ctx = canvas.getContext('2d');
+  var W = 390, H = 844;
+  var CFG = E.CONFIG;
+
+  // --- 판 배치 ----------------------------------------------------------
+  var CELL = 66;
+  var BOARD_W = CFG.COLS * CELL;              // 330
+  var BOARD_H = CFG.ROWS * CELL;              // 528
+  var BOARD_X = (W - BOARD_W) / 2;            // 30
+  var BOARD_B = 790;                          // 판 바닥 y
+  var BOARD_T = BOARD_B - BOARD_H;            // 262
+
+  function cellX(c) { return BOARD_X + (c + 0.5) * CELL; }
+  function cellY(r) { return BOARD_B - (r + 0.5) * CELL; }   // r=0이 맨 아래
+
+  // --- 단계별 색 (D-009: 전부 코드로 그린다) ----------------------------
+  var STAGE = [
+    null,
+    { fill: '#6b4f33', edge: '#9a7549', ink: '#f0e2cf' }, // 1 씨앗
+    { fill: '#4e7a32', edge: '#7bbf4c', ink: '#eaffd8' }, // 2 새싹
+    { fill: '#3d7a46', edge: '#5fc472', ink: '#e2ffe8' }, // 3 잎
+    { fill: '#2a7a63', edge: '#48c9a2', ink: '#dcfff4' }, // 4 덩굴
+    { fill: '#7a3f63', edge: '#c76ba4', ink: '#ffe6f4' }, // 5 봉오리
+    { fill: '#a33b66', edge: '#ff7bae', ink: '#ffe9f1' }, // 6 꽃
+    { fill: '#a85f1f', edge: '#ffb347', ink: '#fff1dc' }, // 7 만개
+    { fill: '#a32f2f', edge: '#ff6b5e', ink: '#ffe6e2' }, // 8 열매
+    { fill: '#8a6a14', edge: '#ffd24a', ink: '#fff6d4' }  // 9 나무
+  ];
+
+  // --- 상태 -------------------------------------------------------------
+  var MODE_TITLE = 0, MODE_PLAY = 1, MODE_OVER = 2;
+  var mode = MODE_TITLE;
+  var st = E.createGame({ seed: 1 });
+  var best = 0;
+  try { best = parseFloat(localStorage.getItem('tile-bloom-best') || '0') || 0; } catch (e) { best = 0; }
+
+  var hoverCol = 2;
+  var pops = [];        // 합쳐질 때 터지는 고리
+  var grown = {};       // 방금 자란 칸: index -> 남은 연출 시간
+  var banner = null;    // 연쇄 / 새 단계 알림
+  var overAt = 0;
+  var shake = 0;
+
+  function rnd(a, b) { return a + Math.random() * (b - a); }
+
+  function startGame() {
+    st = E.createGame({ seed: (Date.now() & 0x7fffffff) >>> 0 });
+    pops.length = 0;
+    grown = {};
+    banner = null;
+    shake = 0;
+    mode = MODE_PLAY;
+  }
+
+  // --- 입력 -------------------------------------------------------------
+  function colFromX(x) {
+    var c = Math.floor((x - BOARD_X) / CELL);
+    if (c < 0) c = 0;
+    if (c > CFG.COLS - 1) c = CFG.COLS - 1;
+    return c;
+  }
+  function localX(ev) {
+    var rect = canvas.getBoundingClientRect();
+    var sx = rect.width ? (W / rect.width) : 1;
+    return ((ev.clientX || 0) - rect.left) * sx;
+  }
+
+  function doDrop(c) {
+    if (!E.canDrop(st, c)) { shake = 3; return; }
+    E.drop(st, c);
+    consumeEvents();
+    if (st.over) { mode = MODE_OVER; overAt = performance.now(); saveBest(); }
+  }
+
+  function saveBest() {
+    if (st.score > best) {
+      best = st.score;
+      try { localStorage.setItem('tile-bloom-best', String(best)); } catch (e) {}
+    }
+  }
+
+  function down(ev) {
+    if (ev.cancelable && ev.preventDefault) ev.preventDefault();
+    if (mode === MODE_TITLE) { startGame(); return; }
+    if (mode === MODE_OVER) {
+      if (performance.now() - overAt > 400) startGame();   // 죽은 탭으로 바로 재시작되지 않게
+      return;
+    }
+    hoverCol = colFromX(localX(ev));
+    doDrop(hoverCol);
+  }
+  function move(ev) {
+    if (mode !== MODE_PLAY) return;
+    hoverCol = colFromX(localX(ev));
+  }
+
+  canvas.addEventListener('pointerdown', down);
+  canvas.addEventListener('pointermove', move);
+  window.addEventListener('keydown', function (ev) {
+    var k = ev.code || '';
+    if (mode !== MODE_PLAY) {
+      if (k === 'Space' || k === 'Enter') { ev.preventDefault(); down(ev); }
+      return;
+    }
+    if (k === 'ArrowLeft') { ev.preventDefault(); hoverCol = Math.max(0, hoverCol - 1); }
+    else if (k === 'ArrowRight') { ev.preventDefault(); hoverCol = Math.min(CFG.COLS - 1, hoverCol + 1); }
+    else if (k === 'Space' || k === 'Enter' || k === 'ArrowDown') { ev.preventDefault(); doDrop(hoverCol); }
+    else if (k.indexOf('Digit') === 0) {
+      var n = parseInt(k.slice(5), 10);
+      if (n >= 1 && n <= CFG.COLS) { ev.preventDefault(); hoverCol = n - 1; doDrop(hoverCol); }
+    }
+  });
+
+  // --- 이벤트 → 연출 ----------------------------------------------------
+  function consumeEvents() {
+    for (var i = 0; i < st.events.length; i++) {
+      var ev = st.events[i];
+      if (ev.type === 'merge') {
+        for (var k = 0; k < ev.cells.length; k++) {
+          var ci = ev.cells[k];
+          var r = (ci / CFG.COLS) | 0, c = ci % CFG.COLS;
+          pops.push({ x: cellX(c), y: cellY(r), age: 0, life: 0.42, stage: ev.stage });
+        }
+        grown[ev.target] = 0.30;
+        shake = Math.min(6, shake + 1.2);
+      } else if (ev.type === 'chain' && ev.n >= 2) {
+        banner = { text: ev.n + '연쇄!', age: 0, life: 1.0, big: false };
+      } else if (ev.type === 'newstage') {
+        banner = { text: E.STAGE_NAMES[ev.stage] + ' 도달!', age: 0, life: 1.5, big: true };
+      } else if (ev.type === 'blocked') {
+        shake = 3;
+      }
+    }
+    st.events.length = 0;
+  }
+
+  // --- 그리기 -----------------------------------------------------------
+  function roundRect(x, y, w, h, r) {
+    ctx.beginPath();
+    ctx.moveTo(x + r, y);
+    ctx.lineTo(x + w - r, y);
+    ctx.quadraticCurveTo(x + w, y, x + w, y + r);
+    ctx.lineTo(x + w, y + h - r);
+    ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+    ctx.lineTo(x + r, y + h);
+    ctx.quadraticCurveTo(x, y + h, x, y + h - r);
+    ctx.lineTo(x, y + r);
+    ctx.quadraticCurveTo(x, y, x + r, y);
+    ctx.closePath();
+  }
+
+  function drawBackground() {
+    var g = ctx.createLinearGradient(0, 0, 0, H);
+    g.addColorStop(0, '#111c15');
+    g.addColorStop(0.55, '#0d1410');
+    g.addColorStop(1, '#070c09');
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, W, H);
+  }
+
+  function drawBoardFrame() {
+    ctx.save();
+    roundRect(BOARD_X - 6, BOARD_T - 6, BOARD_W + 12, BOARD_H + 12, 14);
+    ctx.fillStyle = 'rgba(255,255,255,0.03)';
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(160,220,180,0.14)';
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+    // 빈 칸 격자
+    for (var r = 0; r < CFG.ROWS; r++) {
+      for (var c = 0; c < CFG.COLS; c++) {
+        roundRect(cellX(c) - CELL / 2 + 4, cellY(r) - CELL / 2 + 4, CELL - 8, CELL - 8, 9);
+        ctx.fillStyle = 'rgba(255,255,255,0.022)';
+        ctx.fill();
+      }
+    }
+    ctx.restore();
+  }
+
+  /** 단계 문양 — 숫자 대신 자란 모습으로 읽게 한다. */
+  function drawMotif(x, y, stage, s) {
+    var col = STAGE[stage];
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.scale(s, s);
+    ctx.fillStyle = col.ink;
+    ctx.strokeStyle = col.ink;
+    ctx.lineWidth = 2;
+    ctx.lineCap = 'round';
+
+    if (stage === 1) {                       // 씨앗
+      ctx.beginPath(); ctx.ellipse(0, 2, 7, 10, 0, 0, 6.2832); ctx.fill();
+    } else if (stage === 2 || stage === 3) { // 새싹 / 잎
+      ctx.beginPath(); ctx.moveTo(0, 11); ctx.lineTo(0, -6); ctx.stroke();
+      var n = stage === 2 ? 2 : 3;
+      for (var i = 0; i < n; i++) {
+        var side = i % 2 ? 1 : -1;
+        var yy = 6 - i * 7;
+        ctx.beginPath();
+        ctx.ellipse(side * 7, yy, 8, 4.5, side * -0.5, 0, 6.2832);
+        ctx.fill();
+      }
+    } else if (stage === 4) {                // 덩굴
+      ctx.beginPath();
+      ctx.moveTo(-9, 12);
+      ctx.quadraticCurveTo(9, 4, -6, -4);
+      ctx.quadraticCurveTo(-14, -10, 2, -13);
+      ctx.stroke();
+      ctx.beginPath(); ctx.ellipse(7, -12, 6, 3.5, 0.4, 0, 6.2832); ctx.fill();
+    } else if (stage === 9) {                // 나무
+      ctx.fillRect(-3, 2, 6, 13);
+      ctx.beginPath(); ctx.arc(0, -5, 12, 0, 6.2832); ctx.fill();
+      ctx.beginPath(); ctx.arc(-9, 1, 7, 0, 6.2832); ctx.fill();
+      ctx.beginPath(); ctx.arc(9, 1, 7, 0, 6.2832); ctx.fill();
+    } else {                                 // 5~8: 꽃잎 수로 단계를 읽는다
+      var petals = stage === 5 ? 3 : (stage === 6 ? 5 : (stage === 7 ? 7 : 8));
+      var pr = stage === 5 ? 7 : 10;
+      for (var p = 0; p < petals; p++) {
+        var a = (p / petals) * 6.2832 - 1.5708;
+        ctx.beginPath();
+        ctx.ellipse(Math.cos(a) * pr * 0.72, Math.sin(a) * pr * 0.72, pr * 0.55, pr * 0.33, a, 0, 6.2832);
+        ctx.fill();
+      }
+      ctx.fillStyle = col.fill;
+      ctx.beginPath(); ctx.arc(0, 0, pr * 0.42, 0, 6.2832); ctx.fill();
+      if (stage === 8) {   // 열매 — 가운데를 밝게
+        ctx.fillStyle = col.ink;
+        ctx.beginPath(); ctx.arc(0, 0, pr * 0.26, 0, 6.2832); ctx.fill();
+      }
+    }
+    ctx.restore();
+  }
+
+  function drawTile(r, c, stage, scale) {
+    var col = STAGE[stage];
+    if (!col) return;
+    var x = cellX(c), y = cellY(r);
+    var size = (CELL - 8) * scale;
+    ctx.save();
+    roundRect(x - size / 2, y - size / 2, size, size, 9 * scale);
+    var g = ctx.createLinearGradient(x, y - size / 2, x, y + size / 2);
+    g.addColorStop(0, col.edge);
+    g.addColorStop(0.42, col.fill);
+    g.addColorStop(1, col.fill);
+    ctx.fillStyle = g;
+    ctx.fill();
+    ctx.strokeStyle = col.edge;
+    ctx.lineWidth = 1.5;
+    ctx.globalAlpha = 0.75;
+    ctx.stroke();
+    ctx.globalAlpha = 1;
+    ctx.restore();
+
+    drawMotif(x, y - 4, stage, scale);
+
+    ctx.save();
+    ctx.globalAlpha = 0.82 * scale;
+    ctx.fillStyle = col.ink;
+    ctx.font = '700 10px system-ui,-apple-system,"Segoe UI",sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(E.STAGE_NAMES[stage], x, y + size / 2 - 10);
+    ctx.restore();
+  }
+
+  function drawGrid() {
+    for (var r = 0; r < CFG.ROWS; r++) {
+      for (var c = 0; c < CFG.COLS; c++) {
+        var i = r * CFG.COLS + c;
+        var v = st.grid[i];
+        if (!v) continue;
+        var s = 1;
+        if (grown[i] > 0) {
+          var f = grown[i] / 0.30;           // 1 -> 0
+          s = 1 + 0.26 * Math.sin(f * Math.PI);
+        }
+        drawTile(r, c, v, s);
+      }
+    }
+  }
+
+  /** 어디에 떨어지는지, 그래서 무엇이 터지는지 미리 보여 준다.
+   *  ember-swing에서 배운 것: 결과를 미리 못 보면 플레이어는 자기 수를 읽을 수 없다. */
+  function drawGhost() {
+    if (mode !== MODE_PLAY) return;
+    var pv = E.previewDrop(st, hoverCol);
+    var x = cellX(hoverCol);
+
+    // 열 강조
+    ctx.save();
+    ctx.fillStyle = 'rgba(180,255,210,0.045)';
+    ctx.fillRect(x - CELL / 2, BOARD_T, CELL, BOARD_H);
+    ctx.restore();
+
+    if (!pv) {   // 꽉 찬 열
+      ctx.save();
+      ctx.strokeStyle = 'rgba(255,120,110,0.75)';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(x - 14, BOARD_T + 16); ctx.lineTo(x + 14, BOARD_T + 44);
+      ctx.moveTo(x + 14, BOARD_T + 16); ctx.lineTo(x - 14, BOARD_T + 44);
+      ctx.stroke();
+      ctx.restore();
+      return;
+    }
+
+    var y = cellY(pv.row);
+    var pulse = 0.5 + 0.22 * Math.sin(performance.now() * 0.005);
+    ctx.save();
+    // 착지 칸 테두리
+    ctx.strokeStyle = 'rgba(210,255,225,' + pulse.toFixed(3) + ')';
+    ctx.lineWidth = 2;
+    roundRect(x - (CELL - 10) / 2, y - (CELL - 10) / 2, CELL - 10, CELL - 10, 9);
+    ctx.stroke();
+    // 떨어질 씨앗의 희미한 모습
+    ctx.globalAlpha = 0.34;
+    drawMotif(x, y - 4, st.next, 1);
+    ctx.restore();
+
+    // 이 수로 합쳐지면 미리 알려 준다 — 판단이 실력인 게임이므로 정보를 숨기지 않는다
+    if (pv.merges > 0) {
+      ctx.save();
+      ctx.fillStyle = 'rgba(255,225,130,0.95)';
+      ctx.font = '800 15px system-ui,-apple-system,"Segoe UI",sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      var label = pv.chain >= 2 ? (pv.chain + '연쇄') : '합쳐짐';
+      ctx.fillText(label, x, BOARD_T - 18);
+      ctx.restore();
+    }
+  }
+
+  function drawPops() {
+    for (var i = 0; i < pops.length; i++) {
+      var p = pops[i];
+      var f = p.age / p.life;
+      if (f >= 1) continue;
+      var col = STAGE[p.stage] || STAGE[1];
+      ctx.save();
+      ctx.globalAlpha = (1 - f) * 0.8;
+      ctx.strokeStyle = col.edge;
+      ctx.lineWidth = 3 * (1 - f) + 0.5;
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, 14 + f * 30, 0, 6.2832);
+      ctx.stroke();
+      ctx.restore();
+    }
+  }
+
+  function drawHud() {
+    ctx.save();
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+
+    ctx.fillStyle = '#eafff0';
+    ctx.font = '800 38px system-ui,-apple-system,"Segoe UI",sans-serif';
+    ctx.fillText(String(st.score), W / 2, 62);
+
+    ctx.fillStyle = 'rgba(190,230,205,0.6)';
+    ctx.font = '600 13px system-ui,-apple-system,"Segoe UI",sans-serif';
+    ctx.fillText('최고 ' + best, W / 2, 92);
+
+    // 지금까지 키운 것 — 성취 표시
+    var col = STAGE[st.maxStage];
+    ctx.fillStyle = col.edge;
+    ctx.font = '700 16px system-ui,-apple-system,"Segoe UI",sans-serif';
+    ctx.fillText('키운 것: ' + E.STAGE_NAMES[st.maxStage], W / 2, 124);
+
+    // 남은 씨앗 — 이 게임의 유일한 제한. 시간이 아니라 자원이다.
+    ctx.fillStyle = st.seedsLeft <= 10 ? '#ffb347' : 'rgba(190,230,205,0.78)';
+    ctx.font = '700 15px system-ui,-apple-system,"Segoe UI",sans-serif';
+    ctx.fillText('남은 씨앗 ' + st.seedsLeft, W / 2, 152);
+
+    ctx.textAlign = 'left';
+    ctx.fillStyle = 'rgba(190,230,205,0.5)';
+    ctx.font = '600 12px system-ui,-apple-system,"Segoe UI",sans-serif';
+    ctx.fillText('다음', BOARD_X + 4, BOARD_T - 74);
+    ctx.restore();
+
+    // 판 위쪽 여백에 미리 보여 준다 (r은 0이 바닥이므로 ROWS 위쪽이 판 밖이다)
+    drawTile(CFG.ROWS + 0.42, 0.42, st.next, 0.74);
+    ctx.save();
+    ctx.globalAlpha = 0.5;
+    drawTile(CFG.ROWS + 0.42, 1.34, st.queue, 0.52);
+    ctx.restore();
+  }
+
+  function drawBanner() {
+    if (!banner) return;
+    var f = banner.age / banner.life;
+    if (f >= 1) { banner = null; return; }
+    ctx.save();
+    ctx.globalAlpha = Math.min(1, (1 - f) * 2.2);
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = banner.big ? '#ffd24a' : '#9fffcb';
+    ctx.shadowColor = ctx.fillStyle;
+    ctx.shadowBlur = 16;
+    ctx.font = (banner.big ? '800 30px ' : '800 24px ') + 'system-ui,-apple-system,"Segoe UI",sans-serif';
+    ctx.fillText(banner.text, W / 2, 222 - f * 26);
+    ctx.restore();
+  }
+
+  function drawTitle() {
+    ctx.save();
+    ctx.fillStyle = 'rgba(8,14,10,0.84)';
+    ctx.fillRect(0, 0, W, H);
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+
+    ctx.fillStyle = '#eafff0';
+    ctx.shadowColor = 'rgba(120,255,180,0.5)';
+    ctx.shadowBlur = 18;
+    ctx.font = '800 44px system-ui,-apple-system,"Segoe UI",sans-serif';
+    ctx.fillText('자라는 씨앗', W / 2, 286);
+    ctx.shadowBlur = 0;
+
+    ctx.fillStyle = 'rgba(220,255,232,0.85)';
+    ctx.font = '500 17px system-ui,-apple-system,"Segoe UI",sans-serif';
+    ctx.fillText('칸을 탭해서 씨앗을 떨어뜨리세요', W / 2, 356);
+    ctx.fillText('같은 것 3개가 맞닿으면 자랍니다', W / 2, 382);
+
+    ctx.fillStyle = 'rgba(255,225,130,0.92)';
+    ctx.font = '600 14px system-ui,-apple-system,"Segoe UI",sans-serif';
+    ctx.fillText('서두를 필요 없어요 — 시간 제한이 없습니다', W / 2, 428);
+
+    // 자라는 순서를 보여 준다
+    var names = ['씨앗', '새싹', '잎', '덩굴', '봉오리', '꽃', '만개', '열매', '나무'];
+    ctx.font = '600 12px system-ui,-apple-system,"Segoe UI",sans-serif';
+    for (var i = 0; i < names.length; i++) {
+      var x = 42 + (i % 5) * 77;
+      var y = 486 + Math.floor(i / 5) * 72;
+      ctx.save();
+      ctx.translate(x, y);
+      ctx.scale(0.62, 0.62);
+      drawMotif(0, 0, i + 1, 1);
+      ctx.restore();
+      ctx.fillStyle = STAGE[i + 1].edge;
+      ctx.fillText(names[i], x, y + 26);
+    }
+
+    var a = 0.5 + 0.45 * Math.sin(performance.now() * 0.005);
+    ctx.fillStyle = 'rgba(255,255,255,' + a.toFixed(3) + ')';
+    ctx.font = '700 18px system-ui,-apple-system,"Segoe UI",sans-serif';
+    ctx.fillText('아무 곳이나 탭', W / 2, 700);
+    if (best > 0) {
+      ctx.fillStyle = 'rgba(190,230,205,0.7)';
+      ctx.font = '600 14px system-ui,-apple-system,"Segoe UI",sans-serif';
+      ctx.fillText('최고 기록 ' + best, W / 2, 738);
+    }
+    ctx.restore();
+  }
+
+  function drawOver() {
+    ctx.save();
+    ctx.fillStyle = 'rgba(8,14,10,0.86)';
+    ctx.fillRect(0, 0, W, H);
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+
+    ctx.fillStyle = '#eafff0';
+    ctx.font = '800 30px system-ui,-apple-system,"Segoe UI",sans-serif';
+    ctx.fillText(st.overReason === 'full' ? '판이 가득 찼어요' : '씨앗을 다 심었어요', W / 2, 300);
+
+    // 성취를 크게 보여 준다 — 이 게임이 남기는 것
+    var col = STAGE[st.maxStage];
+    ctx.save();
+    ctx.translate(W / 2, 392);
+    ctx.scale(2.1, 2.1);
+    drawMotif(0, 0, st.maxStage, 1);
+    ctx.restore();
+
+    ctx.fillStyle = col.edge;
+    ctx.font = '800 26px system-ui,-apple-system,"Segoe UI",sans-serif';
+    ctx.fillText(E.STAGE_NAMES[st.maxStage] + '까지 키웠어요', W / 2, 462);
+
+    ctx.fillStyle = '#eafff0';
+    ctx.font = '800 40px system-ui,-apple-system,"Segoe UI",sans-serif';
+    ctx.fillText(String(st.score), W / 2, 524);
+
+    ctx.fillStyle = 'rgba(190,230,205,0.8)';
+    ctx.font = '600 15px system-ui,-apple-system,"Segoe UI",sans-serif';
+    ctx.fillText(st.score >= best ? '최고 기록!' : '최고 ' + best, W / 2, 558);
+    ctx.fillText('합성 ' + st.merges + '회 · 최대 ' + st.bestChain + '연쇄', W / 2, 586);
+
+    var a = 0.5 + 0.45 * Math.sin(performance.now() * 0.005);
+    ctx.fillStyle = 'rgba(255,255,255,' + a.toFixed(3) + ')';
+    ctx.font = '700 18px system-ui,-apple-system,"Segoe UI",sans-serif';
+    ctx.fillText('탭해서 다시', W / 2, 660);
+    ctx.restore();
+  }
+
+  // --- 화면 맞춤 --------------------------------------------------------
+  function resize() {
+    var vw = window.innerWidth || W, vh = window.innerHeight || H;
+    var s = Math.min(vw / W, vh / H);
+    canvas.style.width = (W * s) + 'px';
+    canvas.style.height = (H * s) + 'px';
+  }
+  window.addEventListener('resize', resize);
+  window.addEventListener('orientationchange', resize);
+  resize();
+
+  // --- 루프 -------------------------------------------------------------
+  var last = 0;
+  function frame(now) {
+    var dt = last ? Math.min(0.05, (now - last) / 1000) : 0;
+    last = now;
+    E.step(st, dt);
+
+    for (var i = pops.length - 1; i >= 0; i--) {
+      pops[i].age += dt;
+      if (pops[i].age >= pops[i].life) pops.splice(i, 1);
+    }
+    for (var k in grown) {
+      if (!Object.prototype.hasOwnProperty.call(grown, k)) continue;
+      grown[k] -= dt;
+      if (grown[k] <= 0) delete grown[k];
+    }
+    if (banner) banner.age += dt;
+    if (shake > 0) shake = Math.max(0, shake - dt * 22);
+
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    drawBackground();
+    if (shake > 0.05) ctx.translate(rnd(-shake, shake), rnd(-shake, shake));
+
+    drawBoardFrame();
+    drawGhost();
+    drawGrid();
+    drawPops();
+
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    if (mode === MODE_PLAY) { drawHud(); drawBanner(); }
+    else if (mode === MODE_TITLE) drawTitle();
+    else drawOver();
+
+    requestAnimationFrame(frame);
+  }
+  requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>
