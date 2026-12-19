@@ -1,16 +1,15 @@
-# 최신 보고 (2026-12-18)
+# 최신 보고 (2026-12-19)
 
-## 플레이
-- 게임 목록: https://gamemakersp90-blip.github.io/gamestudio/
-- 자라는 씨앗: https://gamemakersp90-blip.github.io/gamestudio/games/tile-bloom/src/index.html
-- 불씨 타고 오르기: https://gamemakersp90-blip.github.io/gamestudio/games/ember-swing/src/index.html
+## 뿌리 내리기
+https://gamemakersp90-blip.github.io/gamestudio/games/root-dig/src/index.html
 
-## 상태
-| 게임 | 상태 | 비고 |
-|---|---|---|
-| `tile-bloom` | 플레이 가능 | 자동 측정 통과. 정식 QA 러너 미작성 |
-| `ember-swing` | 폐기 (A-5) | 오너 사유: 어려운 피지컬. 코드와 링크는 남겨 둔다 |
+물이 마르기 전에 물방울을 경유하도록 길을 짜는 재미. 되돌아갈 수 없어서 한 칸 고르는 데 생각이 붙는다.
 
-## 남은 일
-- `qa/` 러너 작성 후 C-1~C-4 정식 판정 (두 게임 모두 미실시)
-- 썸네일(`thumbs/`), 마케팅 문구 미작성
+## 자라는 씨앗
+https://gamemakersp90-blip.github.io/gamestudio/games/tile-bloom/src/index.html
+
+누르면 어디에 떨어져 몇 연쇄가 되는지 먼저 보여 주는 재미. 손을 떼기 전까지 마음을 바꿀 수 있다.
+
+---
+
+게임 목록: https://gamemakersp90-blip.github.io/gamestudio/
