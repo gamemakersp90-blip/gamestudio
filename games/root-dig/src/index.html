@@ -13,10 +13,15 @@
 <body>
 <canvas id="c" width="390" height="844"></canvas>
 <script src="engine.js"></script>
+<script src="../art/draw.js"></script>
 <script>
 (function () {
   'use strict';
   var E = (typeof RootDig !== 'undefined') ? RootDig : window.RootDig;
+  // 아트 드로잉 정본 (games/root-dig/art/draw.js, window.RootArt).
+  // 못 불러왔으면 최소 도형으로 대체해 게임은 계속 돌아가게 한다.
+  var A = (typeof RootArt !== 'undefined' && RootArt) ? RootArt : null;
+  var artOk = !!A;
   var canvas = document.getElementById('c');
   var ctx = canvas.getContext('2d');
   var W = 390, H = 844;
@@ -35,22 +40,75 @@
   function rowTop(d) { return GY + (d - E.topDepth(st)) * CELL + scrollPx; }
   function cellCY(d) { return rowTop(d) + CELL / 2; }
 
-  // --- 색 (D-009: 전부 코드로 그린다. 아트 고도화 시 이 블록을 교체한다) --
-  var LAYER_BG = [
-    { top: '#7a5433', bot: '#6a4629', line: 'rgba(0,0,0,0.22)' },  // 표토
-    { top: '#6b3c26', bot: '#5a3222', line: 'rgba(0,0,0,0.24)' },  // 심토
-    { top: '#3f4e5c', bot: '#35424e', line: 'rgba(0,0,0,0.26)' },  // 암반
-    { top: '#2d2740', bot: '#241f35', line: 'rgba(0,0,0,0.3)' }    // 심층
-  ];
-
-  var CC = {
-    SOIL:     { fill: null,      ink: 'rgba(255,230,200,0.32)' },
-    CLAY:     { fill: '#4a2c1c', ink: 'rgba(255,220,190,0.38)' },
-    ROCK:     { fill: '#6d737c', ink: '#9aa2ac' },
-    WATER:    { fill: '#1d4e7a', ink: '#6fd0ff' },
-    NUTRIENT: { fill: '#2f5a24', ink: '#b6f06a' },
-    MINERAL:  { fill: '#5a4a16', ink: '#ffd84a' }
-  };
+  // --- 아트 대체 (art/draw.js 로드 실패 시에만 쓴다) ---------------------
+  /** RootArt와 같은 시그니처의 최소 구현. 예쁘지 않아도 판은 읽혀야 한다.
+   *  색·형태의 정본은 art/draw.js다. 여기 값을 아트 기준으로 쓰지 않는다. */
+  function fallbackArt() {
+    var L = [
+      { top: '#7a5433', bot: '#6a4629', line: 'rgba(0,0,0,0.26)' },
+      { top: '#6b3c26', bot: '#5a3222', line: 'rgba(0,0,0,0.30)' },
+      { top: '#3f4e5c', bot: '#35424e', line: 'rgba(0,0,0,0.34)' },
+      { top: '#2d2740', bot: '#241f35', line: 'rgba(0,0,0,0.40)' }
+    ];
+    // 칸 코드(0~5) 순서. engine.CELL_NAMES와 같은 순서다.
+    var INK = [null, '#8a5a3a', '#9aa2ac', '#6fd0ff', '#b6f06a', '#ffd84a'];
+    return {
+      PALETTE: { layers: L },
+      drawSky: function (ctx, stage, x, y, w, h) {
+        ctx.fillStyle = '#28506e'; ctx.fillRect(x, y, w, h);
+      },
+      drawGround: function (ctx, x, y, w, h) {
+        ctx.fillStyle = '#3f2a18'; ctx.fillRect(x, y, w, h);
+      },
+      drawLayerBg: function (ctx, li, x, y, w, h) {
+        var b = L[li] || L[L.length - 1];
+        var g = ctx.createLinearGradient(x, y, x, y + h);
+        g.addColorStop(0, b.top); g.addColorStop(1, b.bot);
+        ctx.fillStyle = g; ctx.fillRect(x, y, w, h);
+      },
+      drawCellIcon: function (ctx, type, x, y, size, alpha) {
+        var ink = INK[type | 0];
+        if (!ink) return;                       // 흙은 배경이 그대로 보인다
+        ctx.save();
+        if (alpha !== undefined && alpha !== null) ctx.globalAlpha = alpha;
+        ctx.fillStyle = ink;
+        ctx.beginPath(); ctx.arc(x, y, size * 0.28, 0, 6.2832); ctx.fill();
+        ctx.restore();
+      },
+      drawTree: function (ctx, stage, x, y, w, h) {
+        var cx = x + w / 2, by = y + h, hh = 10 + (stage | 0) * 14;
+        ctx.save();
+        ctx.strokeStyle = '#6b4725'; ctx.lineWidth = 2 + (stage | 0);
+        ctx.beginPath(); ctx.moveTo(cx, by); ctx.lineTo(cx, by - hh); ctx.stroke();
+        ctx.fillStyle = '#5aa83f';
+        ctx.beginPath(); ctx.arc(cx, by - hh, 6 + (stage | 0) * 3, 0, 6.2832); ctx.fill();
+        ctx.restore();
+      },
+      drawRootTrail: function (ctx, pts) {
+        if (!pts || !pts.length) return;
+        ctx.save();
+        ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+        ctx.strokeStyle = '#e8c079'; ctx.lineWidth = 6;
+        ctx.beginPath(); ctx.moveTo(pts[0].x, pts[0].y);
+        for (var i = 1; i < pts.length; i++) ctx.lineTo(pts[i].x, pts[i].y);
+        ctx.stroke();
+        ctx.fillStyle = '#fff0cf';
+        var t = pts[pts.length - 1];
+        ctx.beginPath(); ctx.arc(t.x, t.y, 6, 0, 6.2832); ctx.fill();
+        ctx.restore();
+      },
+      // 입자는 장식이다. 없어도 게임성에 영향이 없으므로 조용히 생략한다.
+      spawnParticles: function () { return []; },
+      stepParticles: function (p) { return p; },
+      drawParticles: function () {}
+    };
+  }
+  if (!A) {
+    A = fallbackArt();
+    if (typeof console !== 'undefined' && console.warn) {
+      console.warn('root-dig: art/draw.js를 불러오지 못했다 — 최소 도형으로 그린다');
+    }
+  }
 
   // --- 상태 ------------------------------------------------------------
   var MODE_TITLE = 0, MODE_PLAY = 1, MODE_OVER = 2;
@@ -107,11 +165,11 @@
     var depthBefore = st.depth;
     var ok = E.dig(st, col);          // 같은 프레임에 로직이 바뀐다 (DoD-5)
     lastApplyAt = now();
-    consumeEvents();
     if (ok) {
       scrollPx = CELL;                // 애니메이션은 뒤따라올 뿐, 입력을 막지 않는다
       if (best.depth > 0 && depthBefore <= best.depth && st.depth > best.depth) flashBest = 0.5;
     }
+    consumeEvents();                  // 입자는 스크롤 보정 뒤에 뿌린다 (보이는 칸에서 터지게)
     if (st.over) { mode = MODE_OVER; overAt = now(); saveBest(); }
     return ok;
   }
@@ -159,29 +217,28 @@
   function now() {
     return (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
   }
-  function rnd(a, b) { return a + Math.random() * (b - a); }   // 입자 전용 (D-004)
 
   // --- 이벤트 → 연출 ----------------------------------------------------
+  /** 방금 밟은 칸에서 입자를 뿌린다. 장식 전용이라 Math.random()이 들어 있고(D-004),
+   *  입자 배열은 로직 상태(st)를 읽지도 쓰지도 않는다. */
+  function emit(kind) {
+    parts.push.apply(parts, A.spawnParticles(
+      kind, cellCX(st.col), cellCY(st.depth),
+      // 양분 입자의 도착점 = 지상 나무 밑동 위 40px (direction.md 7.2)
+      { x: cellCX((T.GRID_W - 1) >> 1), y: LY.GROUND_Y - 40 }
+    ));
+  }
+
   function consumeEvents() {
     for (var i = 0; i < st.events.length; i++) {
       var ev = st.events[i];
       if (ev.type === 'water') {
-        for (var a = 0; a < 10; a++) {
-          parts.push({ kind: 'w', x: cellCX(st.col) + rnd(-10, 10), y: cellCY(st.depth) + rnd(-10, 10),
-                       vx: rnd(-26, 26), vy: rnd(-70, -14), age: 0, life: 0.55 });
-        }
+        emit('water');
         if (ev.waste > 0) overflowMsg = 0.3;                     // E-4
       } else if (ev.type === 'nutrient') {
-        for (var b = 0; b < 8; b++) {
-          // 지상부로 올라간다 — 획득이 나무로 간다는 인과를 보여 준다
-          parts.push({ kind: 'n', x: cellCX(st.col) + rnd(-8, 8), y: cellCY(st.depth),
-                       vx: rnd(-10, 10), vy: rnd(-330, -210), age: 0, life: 1.1 });
-        }
+        emit('nutrient');                 // 지상으로 올라간다 — 획득이 나무로 간다는 인과
       } else if (ev.type === 'mineral') {
-        for (var m = 0; m < 8; m++) {
-          parts.push({ kind: 'm', x: cellCX(st.col) + rnd(-10, 10), y: cellCY(st.depth) + rnd(-10, 10),
-                       vx: rnd(-40, 40), vy: rnd(-60, 10), age: 0, life: 0.6 });
-        }
+        emit('mineral');
       } else if (ev.type === 'stage') {
         banner = { text: ev.name, age: 0, life: 0.8 };
       }
@@ -189,200 +246,11 @@
     st.events.length = 0;
   }
 
-  // --- 그리기: 지상 ------------------------------------------------------
-  function drawSky() {
-    var lift = Math.min(1, (st.stage - 1) / 8);
-    var g = ctx.createLinearGradient(0, 0, 0, LY.GROUND_Y);
-    g.addColorStop(0, lift > 0.5 ? '#2b5f8c' : '#1d3f63');
-    g.addColorStop(1, lift > 0.5 ? '#8fc0cf' : '#5d86a0');
-    ctx.fillStyle = g;
-    ctx.fillRect(0, 0, W, LY.GROUND_Y);
-    // 해
-    ctx.save();
-    ctx.globalAlpha = 0.35 + 0.3 * lift;
-    ctx.fillStyle = '#ffeab0';
-    ctx.beginPath(); ctx.arc(322, 96, 22 + 6 * lift, 0, 6.2832); ctx.fill();
-    ctx.restore();
-  }
-
-  /** 나무 9단계. 단계마다 실루엣이 다르게 보이도록 구성요소를 늘린다.
-   *  (아트 교체 지점: artist가 이 함수를 통째로 교체한다) */
-  function drawTree(stage, cx, baseY) {
-    var s = stage;
-    ctx.save();
-    ctx.translate(cx, baseY);
-    ctx.lineCap = 'round';
-    ctx.lineJoin = 'round';
-
-    if (s === 1) {                                  // 씨앗
-      ctx.fillStyle = '#7a5a2e';
-      ctx.beginPath(); ctx.ellipse(0, -8, 9, 12, 0, 0, 6.2832); ctx.fill();
-      ctx.fillStyle = '#a8803f';
-      ctx.beginPath(); ctx.ellipse(-3, -11, 3, 4.5, 0, 0, 6.2832); ctx.fill();
-      ctx.restore();
-      return;
-    }
-
-    var trunkH = [0, 0, 16, 28, 58, 86, 104, 118, 128, 150][s];
-    var trunkW = [0, 0, 2.5, 3, 6, 8, 10, 12, 14, 20][s];
-
-    // 줄기
-    ctx.strokeStyle = s >= 4 ? '#6b4a2a' : '#4f8a34';
-    ctx.lineWidth = trunkW;
-    ctx.beginPath(); ctx.moveTo(0, 0); ctx.lineTo(0, -trunkH); ctx.stroke();
-
-    if (s === 2) {                                  // 싹 — 잎 하나
-      leaf(4, -trunkH + 2, 11, 6, -0.5);
-    } else if (s === 3) {                           // 떡잎 — 좌우 한 쌍
-      leaf(-9, -trunkH + 4, 14, 7, 0.45);
-      leaf(9, -trunkH + 4, 14, 7, -0.45);
-    } else if (s >= 4) {
-      // 가지
-      var branches = [[], [], [], [], [], [[-1, 0.52], [1, 0.62]], [[-1, 0.46], [1, 0.58], [-1, 0.78]],
-                      [[-1, 0.42], [1, 0.52], [-1, 0.72], [1, 0.8]],
-                      [[-1, 0.4], [1, 0.5], [-1, 0.68], [1, 0.78]],
-                      [[-1, 0.34], [1, 0.44], [-1, 0.58], [1, 0.66], [-1, 0.82], [1, 0.88]]][s] || [];
-      ctx.strokeStyle = '#6b4a2a';
-      ctx.lineWidth = Math.max(2, trunkW * 0.45);
-      for (var i = 0; i < branches.length; i++) {
-        var dir = branches[i][0], f = branches[i][1];
-        var y0 = -trunkH * f;
-        var len = (s >= 9 ? 46 : 30) * (1 - f * 0.3);
-        ctx.beginPath();
-        ctx.moveTo(0, y0);
-        ctx.quadraticCurveTo(dir * len * 0.6, y0 - 6, dir * len, y0 - 16);
-        ctx.stroke();
-      }
-      // 잎 덩어리
-      if (s >= 6) {
-        var crown = s >= 9 ? [[0, -trunkH - 6, 46], [-40, -trunkH + 26, 32], [40, -trunkH + 26, 32],
-                              [-22, -trunkH + 56, 24], [22, -trunkH + 56, 24]]
-                 : s >= 7 ? [[0, -trunkH - 2, 34], [-28, -trunkH + 22, 24], [28, -trunkH + 22, 24]]
-                 : [[0, -trunkH - 2, 28], [-22, -trunkH + 18, 19], [22, -trunkH + 18, 19]];
-        ctx.fillStyle = '#3f7a33';
-        for (var k = 0; k < crown.length; k++) {
-          ctx.beginPath(); ctx.arc(crown[k][0], crown[k][1], crown[k][2], 0, 6.2832); ctx.fill();
-        }
-        ctx.fillStyle = 'rgba(140,210,110,0.5)';
-        for (var k2 = 0; k2 < crown.length; k2++) {
-          ctx.beginPath(); ctx.arc(crown[k2][0] - crown[k2][2] * 0.3, crown[k2][1] - crown[k2][2] * 0.35,
-                                   crown[k2][2] * 0.45, 0, 6.2832); ctx.fill();
-        }
-      } else {                                      // 4 줄기 / 5 가지 — 잎은 작게
-        ctx.fillStyle = '#4f8a34';
-        leaf(-14, -trunkH + 6, 16, 8, 0.5);
-        leaf(14, -trunkH + 6, 16, 8, -0.5);
-        if (s === 5) { leaf(-26, -trunkH + 30, 14, 7, 0.5); leaf(26, -trunkH + 30, 14, 7, -0.5); }
-      }
-      // 꽃 (7+) / 열매 (8+)
-      if (s >= 7) {
-        var fl = [[-30, -trunkH + 8], [26, -trunkH - 14], [6, -trunkH + 34], [-12, -trunkH - 22]];
-        for (var f2 = 0; f2 < fl.length; f2++) flower(fl[f2][0], fl[f2][1], s >= 9 ? 8 : 7);
-      }
-      if (s >= 8) {
-        ctx.fillStyle = '#e8443a';
-        var fr = [[-22, -trunkH + 30], [18, -trunkH + 10], [34, -trunkH + 36], [-6, -trunkH - 10]];
-        for (var f3 = 0; f3 < fr.length; f3++) {
-          ctx.beginPath(); ctx.arc(fr[f3][0], fr[f3][1], s >= 9 ? 7 : 6, 0, 6.2832); ctx.fill();
-        }
-      }
-    }
-    ctx.restore();
-
-    function leaf(x, y, rx, ry, rot) {
-      ctx.fillStyle = '#4f8a34';
-      ctx.beginPath(); ctx.ellipse(x, y, rx, ry, rot, 0, 6.2832); ctx.fill();
-    }
-    function flower(x, y, r) {
-      ctx.fillStyle = '#ffd3e4';
-      for (var p = 0; p < 5; p++) {
-        var a = (p / 5) * 6.2832;
-        ctx.beginPath();
-        ctx.ellipse(x + Math.cos(a) * r * 0.55, y + Math.sin(a) * r * 0.55, r * 0.46, r * 0.3, a, 0, 6.2832);
-        ctx.fill();
-      }
-      ctx.fillStyle = '#ffd84a';
-      ctx.beginPath(); ctx.arc(x, y, r * 0.3, 0, 6.2832); ctx.fill();
-    }
-  }
-
-  function drawGround() {
-    ctx.fillStyle = '#3f2a18';
-    ctx.fillRect(0, LY.GROUND_Y, W, LY.GROUND_H);
-    ctx.fillStyle = '#6d4a2a';
-    ctx.fillRect(0, LY.GROUND_Y, W, 2);
-  }
-
   // --- 그리기: 지하 ------------------------------------------------------
   function layerIndex(d) {
     var L = T.LAYERS;
     for (var i = 0; i < L.length; i++) if (d >= L[i].from && d <= L[i].to) return i;
     return L.length - 1;
-  }
-
-  function drawCellIcon(x, y, cell, alpha) {
-    var name = E.CELL_NAMES[cell];
-    var col = CC[name];
-    ctx.save();
-    ctx.globalAlpha = alpha;
-    ctx.translate(x, y);
-    if (name === 'SOIL') {
-      ctx.fillStyle = col.ink;
-      ctx.beginPath(); ctx.arc(-7, -5, 1.6, 0, 6.2832); ctx.fill();
-      ctx.beginPath(); ctx.arc(5, 3, 1.3, 0, 6.2832); ctx.fill();
-      ctx.beginPath(); ctx.arc(-2, 8, 1.1, 0, 6.2832); ctx.fill();
-    } else if (name === 'CLAY') {
-      ctx.fillStyle = col.fill;
-      ctx.fillRect(-16, -16, 32, 32);
-      ctx.strokeStyle = col.ink;
-      ctx.lineWidth = 1;
-      for (var i = -10; i <= 10; i += 5) {
-        ctx.beginPath(); ctx.moveTo(-14, i); ctx.lineTo(14, i); ctx.stroke();
-      }
-    } else if (name === 'ROCK') {
-      ctx.fillStyle = col.fill;
-      ctx.beginPath();
-      ctx.moveTo(-17, -10); ctx.lineTo(-6, -17); ctx.lineTo(12, -14);
-      ctx.lineTo(17, 2); ctx.lineTo(8, 16); ctx.lineTo(-10, 15); ctx.lineTo(-17, 4);
-      ctx.closePath(); ctx.fill();
-      ctx.strokeStyle = col.ink;                 // 금 — 형태로 구분되게
-      ctx.lineWidth = 1.4;
-      ctx.beginPath(); ctx.moveTo(-8, -12); ctx.lineTo(0, 0); ctx.lineTo(-4, 13); ctx.stroke();
-      ctx.beginPath(); ctx.moveTo(0, 0); ctx.lineTo(13, 4); ctx.stroke();
-    } else if (name === 'WATER') {
-      ctx.fillStyle = col.fill;
-      ctx.beginPath(); ctx.arc(0, 0, 15, 0, 6.2832); ctx.fill();
-      ctx.fillStyle = col.ink;
-      ctx.beginPath();
-      ctx.moveTo(0, -12);
-      ctx.quadraticCurveTo(9, -1, 9, 3);
-      ctx.quadraticCurveTo(9, 12, 0, 12);
-      ctx.quadraticCurveTo(-9, 12, -9, 3);
-      ctx.quadraticCurveTo(-9, -1, 0, -12);
-      ctx.closePath(); ctx.fill();
-      ctx.fillStyle = 'rgba(255,255,255,0.8)';
-      ctx.beginPath(); ctx.ellipse(-3, 3, 2.4, 3.4, -0.3, 0, 6.2832); ctx.fill();
-    } else if (name === 'NUTRIENT') {
-      ctx.fillStyle = col.fill;
-      ctx.beginPath(); ctx.arc(0, 0, 15, 0, 6.2832); ctx.fill();
-      ctx.fillStyle = col.ink;
-      var pts = [[-6, -5], [5, -6], [0, 3], [7, 6], [-6, 6]];
-      for (var p = 0; p < pts.length; p++) {
-        ctx.beginPath(); ctx.ellipse(pts[p][0], pts[p][1], 3.6, 2.6, 0.5, 0, 6.2832); ctx.fill();
-      }
-    } else if (name === 'MINERAL') {
-      ctx.fillStyle = col.fill;
-      ctx.beginPath(); ctx.arc(0, 0, 15, 0, 6.2832); ctx.fill();
-      ctx.fillStyle = col.ink;
-      ctx.beginPath();
-      ctx.moveTo(0, -14); ctx.lineTo(10, -4); ctx.lineTo(6, 13); ctx.lineTo(-6, 13);
-      ctx.lineTo(-10, -4); ctx.closePath(); ctx.fill();
-      ctx.fillStyle = 'rgba(255,255,255,0.75)';
-      ctx.beginPath();
-      ctx.moveTo(0, -11); ctx.lineTo(5, -3); ctx.lineTo(0, 9); ctx.lineTo(-2, -3);
-      ctx.closePath(); ctx.fill();
-    }
-    ctx.restore();
   }
 
   function drawGrid() {
@@ -397,24 +265,20 @@
       var y = rowTop(d);
       if (y > GY + GRID_H || y + CELL < GY) continue;
       var li = layerIndex(Math.max(1, d));
-      var bg = LAYER_BG[li];
-      // 층 배경
-      var g = ctx.createLinearGradient(0, y, 0, y + CELL);
-      g.addColorStop(0, bg.top);
-      g.addColorStop(1, bg.bot);
-      ctx.fillStyle = g;
-      ctx.fillRect(0, y, W, CELL);
+      // 층 배경 한 행. 7번째 인자는 결 해시 키 = 행 깊이 (같은 깊이는 항상 같은 결)
+      A.drawLayerBg(ctx, li, 0, y, W, CELL, d);
 
       if (d < 1) continue;
+      var line = A.PALETTE.layers[li].line;
       var row = E.rowAt(st, d);
       for (var c = 0; c < T.GRID_W; c++) {
         var x = GX + c * CELL;
-        ctx.strokeStyle = bg.line;
+        ctx.strokeStyle = line;
         ctx.lineWidth = 1;
         ctx.strokeRect(x + 0.5, y + 0.5, CELL - 1, CELL - 1);
         // 아직 안 내려간 행은 조금 어둡게 — 아래 정보가 보이되 지금 행이 돋보이게
         var alpha = d <= st.depth ? 0.55 : 1;
-        drawCellIcon(x + CELL / 2, y + CELL / 2, row[c], alpha);
+        A.drawCellIcon(ctx, row[c], x + CELL / 2, y + CELL / 2, CELL, alpha);
       }
       // 층 경계선
       if (d === T.LAYERS[li].from && li > 0) {
@@ -471,30 +335,16 @@
     ctx.restore();
   }
 
-  /** 뿌리 궤적 — 최근 5칸은 밝게 */
+  /** 뿌리 궤적 — 최근 5칸은 밝게 (그림·색은 art/draw.js가 정본) */
   function drawRoot() {
     ctx.save();
     ctx.beginPath(); ctx.rect(0, GY - CELL, W, GRID_H + CELL); ctx.clip();
-    ctx.lineCap = 'round';
-    ctx.lineJoin = 'round';
-    // 시작점: 지표면(깊이 0)의 가운데
+    // 시작점: 지표면(깊이 0)의 가운데 — 지상의 밑동과 뿌리를 잇는 유일한 선
     var pts = [{ x: cellCX((T.GRID_W - 1) >> 1), y: cellCY(0) }];
     for (var i = 0; i < st.path.length; i++) {
       pts.push({ x: cellCX(st.path[i].col), y: cellCY(st.path[i].depth) });
     }
-    var brightFrom = Math.max(0, pts.length - 6);
-    for (var k = 1; k < pts.length; k++) {
-      ctx.strokeStyle = k >= brightFrom ? '#e8c079' : 'rgba(150,110,66,0.65)';
-      ctx.lineWidth = 6;
-      ctx.beginPath();
-      ctx.moveTo(pts[k - 1].x, pts[k - 1].y);
-      ctx.lineTo(pts[k].x, pts[k].y);
-      ctx.stroke();
-    }
-    // 뿌리 끝
-    var tip = pts[pts.length - 1];
-    ctx.fillStyle = '#fff0cf';
-    ctx.beginPath(); ctx.arc(tip.x, tip.y, 6, 0, 6.2832); ctx.fill();
+    A.drawRootTrail(ctx, pts, 5);
     ctx.restore();
   }
 
@@ -536,17 +386,6 @@
         ctx.fillStyle = k.cell === E.CELL.WATER ? '#6fd0ff' : '#b6f06a';
         ctx.fillText('+' + k.gain, x + CELL / 2, y + 2);
       }
-      ctx.restore();
-    }
-  }
-
-  function drawParticles() {
-    for (var i = 0; i < parts.length; i++) {
-      var p = parts[i], f = p.age / p.life;
-      ctx.save();
-      ctx.globalAlpha = Math.max(0, 1 - f);
-      ctx.fillStyle = p.kind === 'w' ? '#6fd0ff' : (p.kind === 'n' ? '#b6f06a' : '#ffd84a');
-      ctx.beginPath(); ctx.arc(p.x, p.y, p.kind === 'n' ? 3 : 2.5, 0, 6.2832); ctx.fill();
       ctx.restore();
     }
   }
@@ -653,7 +492,8 @@
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
 
-    drawTree(st.stage, W / 2, 420);
+    // 밑동이 박스 아래 중앙 -> (45+150, 204+216) = (195, 420). 배율 1.
+    A.drawTree(ctx, st.stage, 45, 204, 300, 216);
 
     ctx.fillStyle = '#fff6e2';
     ctx.font = '800 30px system-ui,-apple-system,"Segoe UI",sans-serif';
@@ -696,27 +536,24 @@
     if (scrollPx > 0) {
       scrollPx = Math.max(0, scrollPx - dt * 1000 * (CELL / Math.max(1, T.SCROLL_MS)));
     }
-    for (var i = parts.length - 1; i >= 0; i--) {
-      var p = parts[i];
-      p.age += dt; p.x += p.vx * dt; p.y += p.vy * dt;
-      if (p.kind !== 'n') p.vy += 180 * dt;
-      if (p.age >= p.life) parts.splice(i, 1);
-    }
+    A.stepParticles(parts, dt);      // 장식 전용. 로직 상태를 건드리지 않는다 (D-004)
     if (banner) banner.age += dt;
     if (overflowMsg > 0) overflowMsg = Math.max(0, overflowMsg - dt);
     if (flashBest > 0) flashBest = Math.max(0, flashBest - dt);
 
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.clearRect(0, 0, W, H);
-    drawSky();
-    drawTree(st.stage, W / 2, LY.GROUND_Y);
-    drawGround();
+    // z 순서는 ui/spec.md §4 표 그대로다. 입자(z12)는 격자 클립 밖에서 그린다 —
+    // 양분 입자가 지상의 나무까지 올라가야 하기 때문이다 (direction.md 7.2).
+    A.drawSky(ctx, st.stage, 0, 0, W, LY.GROUND_Y);
+    A.drawTree(ctx, st.stage, 0, LY.HUD_H, W, LY.SKY_H);     // 밑동 = (195, 268), 배율 1
+    A.drawGround(ctx, 0, LY.GROUND_Y, W, LY.GROUND_H);
     drawGrid();
     drawBestLine();
     drawRoot();
     drawCandidates();
     drawRuler();
-    drawParticles();
+    A.drawParticles(ctx, parts);
     if (flashBest > 0) {
       ctx.save();
       ctx.globalAlpha = flashBest;
@@ -737,6 +574,9 @@
   // QA 계측용 훅 (DoD-5 / DoD-14). 게임 로직은 이 객체를 읽지 않는다.
   window.__ROOTDIG__ = {
     engine: E,
+    art: A,
+    artOk: artOk,                 // false면 art/draw.js를 못 불러와 대체 도형으로 그리는 중이다
+    get particles() { return parts; },
     get state() { return st; },
     get mode() { return mode; },
     get timing() { return { input: lastInputAt, apply: lastApplyAt, draw: lastDrawAt }; },

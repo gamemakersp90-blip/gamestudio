@@ -11,7 +11,7 @@ npx serve .        # 또는 아무 정적 서버
 ```
 
 `index.html`을 파일로 바로 열어도 동작한다 (외부 CDN 없음, D-2).
-의존성 설치는 필요 없다 — `engine.js` 하나를 상대경로로 불러올 뿐이다.
+의존성 설치는 필요 없다 — 같은 저장소 안의 파일 둘(`engine.js`, `../art/draw.js`)을 상대경로로 불러올 뿐이다.
 
 - 조작: 뿌리 끝 아래 후보 칸 3개 중 하나를 탭. 데스크톱은 `←` `↓` `→` 또는 `Z` `X` `C`.
 - 암반 / 물 부족으로 잠긴 칸 / 후보가 아닌 칸을 눌러도 아무 일도 일어나지 않는다 (물도 안 줄어든다).
@@ -24,7 +24,7 @@ node games/root-dig/src/test/sim.js                # 3봇 x 시드 1~20 + DoD �
 node games/root-dig/src/test/sim.js --seeds 1-50   # 시드 범위 바꿔서
 node games/root-dig/src/test/sim.js --json         # 기계 판독용 JSON 추가 출력
 node games/root-dig/src/test/sim.js --trace 9 planner   # 시드 9 planner의 수별 트레이스
-node games/root-dig/src/test/render-smoke.js       # index.html 렌더 경로 스모크
+node games/root-dig/src/test/render-smoke.js       # index.html + art/draw.js 렌더 경로 스모크
 ```
 
 두 러너 모두 실패하면 종료 코드 1을 돌려준다.
@@ -48,10 +48,11 @@ node games/root-dig/src/test/render-smoke.js       # index.html 렌더 경로 �
 | 파일 | 역할 |
 |---|---|
 | `engine.js` | 순수 로직. DOM/canvas를 건드리지 않는다. 브라우저는 `window.RootDig`, Node는 `module.exports` (D-3). |
-| `index.html` | 렌더·입력 전용. 로직은 `engine.js`에만 있다. |
+| `index.html` | 렌더·입력 전용. 로직은 `engine.js`에만, 그림은 `../art/draw.js`에만 있다. |
+| `../art/draw.js` | 아트 드로잉 정본 (artist 영역, 읽기만 한다). 브라우저는 `window.RootArt`, Node는 `module.exports`. |
 | `test/bots.js` | `random` / `greedy` / `planner` 3봇. design.md "봇 정의" 그대로. |
 | `test/sim.js` | 봇 러너 + DoD 측정 + 격자/상태 무결성 + 결정성 검사. |
-| `test/render-smoke.js` | DOM/캔버스를 흉내 내어 `index.html`의 그리기·입력 경로를 Node에서 실행. |
+| `test/render-smoke.js` | DOM/캔버스를 흉내 내어 `index.html` + `art/draw.js`의 그리기·입력 경로를 Node에서 실행. 나무 9단계·칸 6종·층 4종·입자 3종을 전부 한 번씩 그려 본다. |
 
 ## 엔진 API (QA가 쓰는 것)
 
@@ -71,9 +72,26 @@ E.summary(st);             // {overReason, forcedEnd, finalDepth, finalScore, fi
 - 로직에 `Math.random()`을 쓰지 않는다. 렌더 입자에만 쓴다 (D-004).
 - 브라우저에서는 `window.__ROOTDIG__`로 상태·입력 타임스탬프를 읽을 수 있다 (QA 계측용, 게임 로직은 쓰지 않는다).
 
-## 아트 교체 지점
+## 아트 연결 (`../art/draw.js`)
 
-이번 단계는 플레이 가능한 수준까지다. 아래 두 곳이 artist의 교체 지점이다.
+`index.html`은 그림을 직접 그리지 않는다. `engine.js` 다음 줄에서 `<script src="../art/draw.js">`를
+불러와 `window.RootArt`(아래 `A`)에 전부 위임한다. 임시 구현은 남겨 두지 않았다.
 
-- `index.html`의 `drawTree(stage, cx, baseY)` — 나무 9단계 실루엣.
-- `index.html`의 `drawCellIcon(x, y, cell, alpha)`와 `LAYER_BG` — 칸 6종 아이콘과 층별 배경 톤.
+| 호출 | 좌표 계약 |
+|---|---|
+| `A.drawSky(ctx, stage, 0, 0, 390, 268)` | 지상 배경. `stage`가 오를수록 밝아진다 |
+| `A.drawTree(ctx, stage, 0, 52, 390, 216)` | **밑동 = 박스 아래 중앙.** 설계 300x216 → 배율 1, 밑동 `(195, 268)`. 종료 화면은 `(45, 204, 300, 216)` |
+| `A.drawGround(ctx, 0, 268, 390, 4)` | 지표선 |
+| `A.drawLayerBg(ctx, li, 0, rowTop, 390, 40, d)` | 층 배경 한 행. 7번째 인자는 결 해시 키 = 행 깊이 |
+| `A.PALETTE.layers[li].line` | 칸 경계선 색 |
+| `A.drawCellIcon(ctx, cell, cx, cy, 40, alpha)` | `cx, cy`는 **칸 중심**. `cell`은 엔진의 칸 코드(0~5) 그대로 |
+| `A.drawRootTrail(ctx, pts, 5)` | `pts = [{x,y}]`, 지표면 점 포함. 최근 5칸이 밝다 |
+| `A.spawnParticles(kind, x, y, {x,y})` | `'water' \| 'nutrient' \| 'mineral'`. 반환 배열을 `parts`에 concat |
+| `A.stepParticles(parts, dt)` / `A.drawParticles(ctx, parts)` | 입자는 **격자 클립 밖**에서 그린다 (양분이 지상까지 올라간다) |
+
+- 입자는 장식 전용이라 `Math.random()`이 들어 있지만(D-004 허용 범위), `parts`는 게임 상태를 읽지도 쓰지도 않는다.
+  입자를 전부 꺼도 깊이·점수·종료는 한 치도 달라지지 않는다.
+- **`draw.js`를 못 불러온 경우** `index.html` 안의 `fallbackArt()`가 같은 시그니처의 최소 도형으로 대체한다.
+  콘솔에 경고를 찍고 `window.__ROOTDIG__.artOk === false`가 된다. 게임은 그대로 플레이 가능하다.
+- 렌더 비용: 플레이 중 프레임당 캔버스 호출 약 3,900회, 그라디언트 생성 약 129개
+  (칸 아이콘 135개 + 층 배경 15행). 실기 프레임 측정은 QA 몫이다.

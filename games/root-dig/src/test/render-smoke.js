@@ -12,6 +12,7 @@ var vm = require('vm');
 
 var HTML = path.join(__dirname, '..', 'index.html');
 var ENGINE = path.join(__dirname, '..', 'engine.js');
+var ART = path.join(__dirname, '..', '..', 'art', 'draw.js');   // index.html의 ../art/draw.js와 같은 파일
 
 function makeCtxStub(calls) {
   var gradient = { addColorStop: function () { calls.addColorStop++; } };
@@ -115,11 +116,22 @@ function run(opts) {
   vm.runInContext(fs.readFileSync(ENGINE, 'utf8'), sandbox, { filename: 'engine.js' });
   if (!sandbox.RootDig) throw new Error('engine.js가 window.RootDig를 노출하지 않았다');
 
-  // 2) index.html에서 인라인 스크립트를 꺼내 실행한다
   var html = fs.readFileSync(HTML, 'utf8');
   if (!/<script src="engine\.js"><\/script>/.test(html)) {
     throw new Error('index.html이 상대경로 engine.js를 불러오지 않는다 (D-2)');
   }
+  if (!/<script src="\.\.\/art\/draw\.js"><\/script>/.test(html)) {
+    throw new Error('index.html이 상대경로 ../art/draw.js를 불러오지 않는다 (아트 미연결)');
+  }
+
+  // 2) 아트 드로잉을 <script src="../art/draw.js">처럼 로드한다.
+  //    opts.noArt면 일부러 빼고 돌려 대체 경로(스크립트 로드 실패)를 확인한다.
+  if (!opts.noArt) {
+    vm.runInContext(fs.readFileSync(ART, 'utf8'), sandbox, { filename: 'art/draw.js' });
+    if (!sandbox.RootArt) throw new Error('art/draw.js가 window.RootArt를 노출하지 않았다');
+  }
+
+  // 3) index.html에서 인라인 스크립트를 꺼내 실행한다
   var inline = html.match(/<script>([\s\S]*?)<\/script>/);
   if (!inline) throw new Error('index.html에서 인라인 스크립트를 찾지 못했다');
   vm.runInContext(inline[1], sandbox, { filename: 'index.html#inline' });
@@ -174,7 +186,10 @@ function main() {
     assert(r.calls.total > 1000, '그리기 호출이 너무 적다: ' + r.calls.total);
     assert(r.calls.texts.indexOf('뿌리 내리기') >= 0, '타이틀 문구가 그려지지 않았다');
     assert(r.calls.texts.indexOf('탭해서 시작') >= 0, '시작 안내가 그려지지 않았다');
-    return r.calls.total + '회 드로우';
+    // save/restore가 어긋나면 clip이 새어 다음 프레임이 통째로 잘린다
+    assert(r.calls.save === r.calls.restore,
+           'save/restore 불균형: ' + r.calls.save + '/' + r.calls.restore);
+    return r.calls.total + '회 드로우, save/restore ' + r.calls.save;
   });
 
   check('탭 1회로 게임 시작 (C-1)', function () {
@@ -271,9 +286,10 @@ function main() {
     return '가드 통과 후 재시작됨';
   });
 
-  check('나무 9단계 전부 그려진다 (아트 교체 지점)', function () {
+  check('나무 9단계 전부 그려진다 (렌더 루프 경유)', function () {
     var r2 = run({ frames: 2 });
     var h = r2.hook();
+    assert(h.artOk, 'art/draw.js가 연결되지 않았다');
     var drawnBefore = r2.calls.total;
     for (var s = 1; s <= 9; s++) {
       h.state.stage = s;
@@ -282,6 +298,163 @@ function main() {
       drawnBefore = r2.calls.total;
     }
     return '1~9단계 예외 없음';
+  });
+
+  // ---------------------------------------------------------- art/draw.js
+  /** RootArt 함수를 빈 ctx에 직접 그려 보고 호출 수를 돌려준다. */
+  function artProbe(fn) {
+    var calls = { total: 0, gradient: 0, addColorStop: 0 };
+    var c = makeCtxStub(calls);
+    fn(c);
+    return calls;
+  }
+
+  check('index.html이 ../art/draw.js를 불러온다 (file:// / 정적 서버 양쪽 상대경로)', function () {
+    var html = fs.readFileSync(HTML, 'utf8');
+    var m = html.match(/<script src="([^"]+)"><\/script>/g);
+    assert(m && m.length === 2, '<script src> 태그가 2개가 아니다: ' + JSON.stringify(m));
+    assert(/engine\.js/.test(m[0]) && /\.\.\/art\/draw\.js/.test(m[1]),
+           'engine.js 다음에 ../art/draw.js가 와야 한다: ' + m.join(' '));
+    assert(!/https?:\/\//.test(html), '외부 URL이 들어 있다 (D-2/D-003 위반)');
+    assert(fs.existsSync(ART), 'art/draw.js가 그 경로에 없다');
+    return m.join(' ');
+  });
+
+  check('RootArt가 index.html이 쓰는 API를 전부 내보낸다', function () {
+    var r5 = run({ frames: 1 });
+    var A = r5.sandbox.RootArt;
+    assert(A, 'RootArt가 없다');
+    ['PALETTE', 'TREE', 'drawTree', 'drawCellIcon', 'drawLayerBg', 'drawSky', 'drawGround',
+     'drawRootTrail', 'spawnParticles', 'stepParticles', 'drawParticles'
+    ].forEach(function (k) { assert(A[k], 'RootArt.' + k + '이 없다'); });
+    assert(A.PALETTE.layers.length === 4, '층 팔레트가 4개가 아니다');
+    A.PALETTE.layers.forEach(function (L, i) { assert(L.line, '층 ' + i + ' line 색이 없다'); });
+    assert(r5.hook().art === A, '렌더러가 RootArt가 아닌 다른 것을 쓰고 있다');
+    return '11개 API + 층 팔레트 4종';
+  });
+
+  check('drawTree 9단계를 직접 그린다 (설계 300x216, 배율 1)', function () {
+    var A = run({ frames: 1 }).sandbox.RootArt;
+    var out = [];
+    for (var s = 1; s <= 9; s++) {
+      var c = artProbe(function (ctx) { A.drawTree(ctx, s, 0, 52, 390, 216); });
+      assert(c.total > 5, '단계 ' + s + ' 드로우가 너무 적다: ' + c.total);
+      assert(c.save === c.restore, '단계 ' + s + ' save/restore 불균형: ' + c.save + '/' + c.restore);
+      out.push(A.TREE[s].name + ':' + c.total);
+    }
+    return out.join(' ');
+  });
+
+  check('drawCellIcon 칸 6종을 직접 그린다 (중심 좌표, 크기 40)', function () {
+    var A = run({ frames: 1 }).sandbox.RootArt;
+    var E2 = require('../engine.js');
+    var out = [];
+    for (var t = 0; t < 6; t++) {
+      var c = artProbe(function (ctx) { A.drawCellIcon(ctx, t, 35, 292, 40, 1); });
+      assert(c.total > 2, E2.CELL_NAMES[t] + ' 드로우가 너무 적다: ' + c.total);
+      assert(c.save === c.restore, E2.CELL_NAMES[t] + ' save/restore 불균형');
+      // 지나온 행은 0.55로 그려진다 — 같은 경로가 알파와 무관하게 돈다
+      var c2 = artProbe(function (ctx) { A.drawCellIcon(ctx, t, 35, 292, 40, 0.55); });
+      assert(c2.total === c.total, E2.CELL_NAMES[t] + ' 알파에 따라 경로가 달라진다');
+      out.push(E2.CELL_NAMES[t] + ':' + c.total);
+    }
+    assert(A.CELL_NAMES.join(',') === E2.CELL_NAMES.join(','), '칸 코드 순서가 엔진과 다르다');
+    return out.join(' ');
+  });
+
+  check('drawLayerBg 4층 / drawSky / drawGround / drawRootTrail', function () {
+    var A = run({ frames: 1 }).sandbox.RootArt;
+    var out = [];
+    for (var li = 0; li < 4; li++) {
+      var c = artProbe(function (ctx) { A.drawLayerBg(ctx, li, 0, 272, 390, 40, 17 + li); });
+      assert(c.total > 3, '층 ' + li + ' 배경 드로우가 없다');
+      // 같은 key는 같은 결 (D-004: 결은 결정적 해시다)
+      var again = artProbe(function (ctx) { A.drawLayerBg(ctx, li, 0, 272, 390, 40, 17 + li); });
+      assert(again.total === c.total, '층 ' + li + ' 결이 호출마다 달라진다');
+      out.push('L' + li + ':' + c.total);
+    }
+    var sky = artProbe(function (ctx) { A.drawSky(ctx, 9, 0, 0, 390, 268); });
+    var gnd = artProbe(function (ctx) { A.drawGround(ctx, 0, 268, 390, 4); });
+    var pts = [{ x: 195, y: 412 }, { x: 195, y: 452 }, { x: 155, y: 492 }, { x: 195, y: 532 },
+               { x: 235, y: 572 }, { x: 235, y: 612 }, { x: 195, y: 652 }];
+    var trail = artProbe(function (ctx) { A.drawRootTrail(ctx, pts, 5); });
+    var one = artProbe(function (ctx) { A.drawRootTrail(ctx, [{ x: 195, y: 412 }], 5); });
+    assert(sky.total > 5 && gnd.total > 1, '하늘/지면이 비었다');
+    assert(trail.total > one.total, '궤적 길이가 드로우에 반영되지 않았다');
+    return out.join(' ') + ' sky:' + sky.total + ' ground:' + gnd.total +
+           ' trail:' + trail.total + '(1점 ' + one.total + ')';
+  });
+
+  check('입자 3종 생성 -> 전진 -> 소멸 (장식 전용, D-004)', function () {
+    var A = run({ frames: 1 }).sandbox.RootArt;
+    var out = [];
+    ['water', 'nutrient', 'mineral'].forEach(function (kind) {
+      var parts = A.spawnParticles(kind, 195, 452, { x: 195, y: 228 });
+      assert(parts.length > 0, kind + ' 입자가 생성되지 않았다');
+      var n0 = parts.length, steps = 0, drew = 0;
+      while (parts.length && steps++ < 600) {
+        A.stepParticles(parts, 1 / 60);
+        drew += artProbe(function (ctx) { A.drawParticles(ctx, parts); }).total;
+        parts.forEach(function (p) {
+          assert(isFinite(p.x) && isFinite(p.y), kind + ' 입자 좌표가 NaN이다');
+        });
+      }
+      assert(parts.length === 0, kind + ' 입자가 600프레임 안에 사라지지 않았다');
+      assert(drew > 0, kind + ' 입자가 그려지지 않았다');
+      out.push(kind + ':' + n0 + '개/' + steps + '프레임');
+    });
+    return out.join(' ');
+  });
+
+  check('획득 칸을 밟으면 입자가 뜬다 (인과 전달)', function () {
+    // 판마다 시드가 달라 맵을 고정할 수 없으므로, 획득 칸을 우선해 두면서
+    // 물방울을 한 번이라도 밟을 때까지 최대 6판 돌린다.
+    var r6 = run({ frames: 2 });
+    var h = r6.hook();
+    var seen = { WATER: 0, NUTRIENT: 0, MINERAL: 0 };
+    var rounds = 0;
+    while (rounds < 6 && seen.WATER === 0) {
+      rounds++;
+      r6.fire('pointerdown', { clientX: 195, clientY: 500 });   // 시작 / 재시작
+      r6.pump(2);
+      var guard = 0;
+      while (!h.state.over && guard++ < 400) {
+        var before = h.particles.length;
+        var cs = h.engine.candidates(h.state), pick = null, i;
+        for (i = 0; i < cs.length; i++) if (cs[i].legal && cs[i].gain > 0) pick = cs[i].dir;
+        var ok = pick === null ? (h.tapDir(0) || h.tapDir(-1) || h.tapDir(1)) : h.tapDir(pick);
+        if (!ok) break;
+        var last = h.state.path[h.state.path.length - 1];
+        var name = h.engine.CELL_NAMES[last.cell];
+        if (seen[name] !== undefined) {
+          assert(h.particles.length > before,
+                 name + ' 칸을 밟았는데 입자가 안 생겼다 (' + before + ' -> ' + h.particles.length + ')');
+          seen[name]++;
+        }
+        r6.pump(1);
+      }
+      r6.advance(500);                                          // E-9 재시작 가드 통과
+      r6.pump(1);
+    }
+    assert(seen.WATER > 0, rounds + '판 동안 물방울 입자가 한 번도 안 떴다');
+    return rounds + '판 / 물 ' + seen.WATER + ' 양분 ' + seen.NUTRIENT + ' 광물 ' + seen.MINERAL + '회';
+  });
+
+  check('art/draw.js가 없어도 게임이 죽지 않는다 (대체 경로)', function () {
+    var r7 = run({ frames: 20, noArt: true });
+    assert(r7.hook().artOk === false, '아트 없이 돌렸는데 artOk가 true다');
+    assert(r7.calls.total > 200, '대체 경로에서 그리기가 거의 없다: ' + r7.calls.total);
+    r7.fire('pointerdown', { clientX: 195, clientY: 500 });
+    r7.pump(3);
+    var h = r7.hook();
+    var guard = 0;
+    while (!h.state.over && guard++ < 400) {
+      if (!(h.tapDir(0) || h.tapDir(-1) || h.tapDir(1))) break;
+    }
+    r7.pump(3);
+    assert(h.state.over, '대체 경로에서 판이 끝나지 않았다');
+    assert(r7.hook().mode === 2, '대체 경로에서 종료 화면이 안 떴다');
+    return '예외 없이 깊이 ' + h.state.depth + '까지 플레이 (' + r7.calls.total + '회 드로우)';
   });
 
   check('localStorage 접근 실패해도 동작한다 (E-8)', function () {
