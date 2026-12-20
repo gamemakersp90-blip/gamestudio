@@ -7,7 +7,6 @@
 
 ---
 
-- **content — 웨이브마다 바뀌는 핀볼판 기물.** 설계와 구현이 이미 있다(`games/pinball-hero-content/`). **확인만 남았다** — autoplay 20판, 공 끼임 여부, 카드 등록.
 - **heroes — 영웅 셋을 수호/섬멸/제압으로 역할 분화.** 설계와 구현이 이미 있다(`games/pinball-hero-heroes/`). **확인만 남았다** — `S.caps` 접근자가 기준판 `heroes.js`와 호환되는지가 관문.
 - **strategy — 웨이브 사이 진형 선택 + 다음 적 미리보기.** 설계는 있고(`games/pinball-hero-strategy/design.md`) **구현이 필요하다.** `src/index.html`이 중도 작성분이라 믿지 말고 기준판에서 다시 복사해 시작한다.
 
@@ -15,4 +14,5 @@
 
 ## 참고
 - `games/pinball-hero-units/design.md`는 **버린 초안이다.** 무시한다.
-- 위 세 줄은 2026-12-20 밤 중도 종료된 작업분이다. 설계서는 완성돼 있으니 기획 단계를 건너뛰어도 된다.
+- 위 두 줄은 2026-12-20 밤 중도 종료된 작업분이다. 설계서는 완성돼 있으니 기획 단계를 건너뛰어도 된다.
+- `content`(웨이브 기물)는 2026-12-20에 가져가 완료했다 — `games/pinball-hero-content/`, D-022.
